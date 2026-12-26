@@ -63,7 +63,7 @@ Section "Grifo" SecMain
   CreateShortcut "$SMPROGRAMS\Grifo\Grifo.lnk" "$INSTDIR\Grifo.exe" "" "$INSTDIR\Grifo.exe" 0
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayName" "Grifo"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayVersion" "1.0.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayIcon" "$INSTDIR\Grifo.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "UninstallString" "$INSTDIR\uninstall.exe"
 SectionEnd
