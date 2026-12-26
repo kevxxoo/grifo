@@ -1,0 +1,63 @@
+name: Compilar Grifo
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Versión
+        id: ver
+        shell: bash
+        run: echo "version=$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Tests
+        working-directory: native
+        run: cargo test --release
+
+      - name: Compilar
+        working-directory: native
+        run: cargo build --release
+
+      - name: Instalador (NSIS)
+        shell: bash
+        run: |
+          cp native/target/release/grifo.exe dist/Grifo-portable.exe
+          command -v makensis || choco install nsis -y --no-progress
+          export PATH="$PATH:/c/Program Files (x86)/NSIS"
+          cd dist && makensis -DVERSION=${{ steps.ver.outputs.version }} grifo.nsi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Grifo-${{ steps.ver.outputs.version }}
+          path: |
+            dist/Grifo-portable.exe
+            dist/Grifo_*_x64-setup.exe
+
+      - name: Publicar versión
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.ver.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Grifo-portable.exe dist/Grifo_*_x64-setup.exe --clobber
+          else
+            gh release create "$TAG" dist/Grifo-portable.exe dist/Grifo_*_x64-setup.exe --title "Grifo $TAG" --generate-notes
+          fi
