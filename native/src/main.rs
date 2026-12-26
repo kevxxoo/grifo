@@ -1,5 +1,6 @@
 //! Grifo — Rust NATIVO (egui/eframe, GPU, sin WebView).
-//! Visual Glint: sidebar translúcida oscura, hoja casi negra, acento rosa.
+//! Visual estilo Glint: rail oscuro con logo, hoja con tarjetas elevadas (sombra suave),
+//! acento azul agua, animaciones cortas (70/160 ms como Glint) y barra superior arrastrable.
 //! Apartados NetLimiter completos. Backend Windows real: conexiones/procesos
 //! y tráfico vía PowerShell en hilo aparte (UI nunca espera), límite de subida
 //! con QoS, bloqueo con firewall. Bajada por app no limitable con QoS.
@@ -12,17 +13,34 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-const VERSION: &str = "1.0.1";
+const VERSION: &str = "1.1.0";
+const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo-grifo.png");
+fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
+    let img = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((w, h, img.into_raw()))
+}
+// Tiempos de Glint (theme/motion.rs): entrar 70 ms, salir 160 ms
+const HOVER_IN: f32 = 0.07;
+const HOVER_OUT: f32 = 0.16;
+fn soft_shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow { offset: Vec2::new(0.0, 6.0), blur: 22.0, spread: 0.0,
+        color: if light() { Color32::from_black_alpha(22) } else { Color32::from_black_alpha(90) } }
+}
+fn float_shadow() -> egui::epaint::Shadow {
+    egui::epaint::Shadow { offset: Vec2::new(0.0, 14.0), blur: 40.0, spread: 0.0,
+        color: if light() { Color32::from_black_alpha(40) } else { Color32::from_black_alpha(140) } }
+}
 const UPDATE_REPO: &str = "kevxxoo/grifo";
 use std::sync::atomic::{AtomicBool, Ordering};
 static LIGHT: AtomicBool = AtomicBool::new(false);
 fn light() -> bool { LIGHT.load(Ordering::Relaxed) }
-fn bg() -> Color32 { if light() { Color32::from_rgb(242,240,243) } else { Color32::from_rgb(20,16,19) } }
-fn sheet() -> Color32 { if light() { Color32::WHITE } else { Color32::from_rgb(27,22,26) } }
-fn card_c() -> Color32 { if light() { Color32::from_rgb(247,245,248) } else { Color32::from_rgb(34,28,33) } }
-fn ink() -> Color32 { if light() { Color32::from_rgb(29,24,32) } else { Color32::from_rgb(244,239,242) } }
-fn muted() -> Color32 { if light() { Color32::from_rgb(107,96,105) } else { Color32::from_rgb(167,154,164) } }
-fn faint() -> Color32 { if light() { Color32::from_rgb(154,143,151) } else { Color32::from_rgb(119,107,116) } }
+fn bg() -> Color32 { if light() { Color32::from_rgb(238,241,246) } else { Color32::from_rgb(15,17,22) } }
+fn sheet() -> Color32 { if light() { Color32::from_rgb(250,251,253) } else { Color32::from_rgb(22,25,31) } }
+fn card_c() -> Color32 { if light() { Color32::WHITE } else { Color32::from_rgb(30,34,42) } }
+fn ink() -> Color32 { if light() { Color32::from_rgb(20,24,32) } else { Color32::from_rgb(236,240,246) } }
+fn muted() -> Color32 { if light() { Color32::from_rgb(92,102,118) } else { Color32::from_rgb(150,160,176) } }
+fn faint() -> Color32 { if light() { Color32::from_rgb(140,150,165) } else { Color32::from_rgb(104,114,130) } }
 fn hover_c() -> Color32 { if light() { Color32::from_rgba_premultiplied(10,10,10,10) } else { Color32::from_rgba_premultiplied(14,14,14,14) } }
 fn selected_c() -> Color32 { if light() { Color32::from_rgba_premultiplied(18,18,18,18) } else { Color32::from_rgba_premultiplied(23,23,23,23) } }
 fn stroke_c() -> Color32 { if light() { Color32::from_rgba_premultiplied(20,20,20,20) } else { Color32::from_rgba_premultiplied(22,22,22,22) } }
@@ -56,6 +74,7 @@ struct Grifo {
     theme: usize, update_text: String, update_rx: Option<Receiver<String>>, started: Instant,
     shot: bool, ctx: Option<egui::Context>,
     icons: HashMap<String, Option<egui::TextureHandle>>,
+    logo: Option<egui::TextureHandle>,
 }
 fn quiet(cmd: &mut Command) {
     #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
@@ -293,7 +312,7 @@ impl Grifo {
                quota_app: String::new(), quota_gb: "5".into(), quota_action: 0,
                sched_from: "08:00".into(), sched_to: "22:00".into(), stats_period: 1,
                theme: if std::env::var("GRIFO_THEME").map(|v| v=="light").unwrap_or(false) { 0 } else { 2 }, update_text: "Comprobando al abrir…".into(), update_rx: None, started: Instant::now(),
-               shot: std::env::var("GRIFO_SHOT").is_ok(), ctx: None, icons: HashMap::new() }
+               shot: std::env::var("GRIFO_SHOT").is_ok(), ctx: None, icons: HashMap::new(), logo: None }
     }
     fn rule(&self, path: &str) -> Option<&Value> { self.rules.get(path) }
     fn save_app_rule(&mut self, app: &AppRow, dl: u64, ul: u64, blocked: bool) {
@@ -444,13 +463,18 @@ fn toggle(ui: &mut egui::Ui, label: &str, on: &mut bool) {
 }
 fn card(ui: &mut egui::Ui, title: &str, body: &str) {
     egui::Frame::none().fill(card_c()).stroke(Stroke::new(1.0, stroke_c())).rounding(Rounding::same(14.0))
+        .shadow(soft_shadow()).outer_margin(egui::Margin::symmetric(0.0, 4.0))
         .inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(RichText::new(title).color(ink()).size(15.0).strong());
             ui.label(RichText::new(body).color(muted()).size(12.5)); });
 }
 impl eframe::App for Grifo {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ctx = Some(ctx.clone());
+        if self.logo.is_none() { if let Some((w, h, rgba)) = decode_logo() {
+            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            self.logo = Some(ctx.load_texture("grifo-logo", img, egui::TextureOptions::LINEAR)); } }
         while let Ok(s) = self.rx.try_recv() {
             self.history.push((s.rx_bps, s.tx_bps)); if self.history.len() > 600 { self.history.remove(0); }
             if self.selected.is_empty() { if let Some(a) = s.apps.first() { self.selected = a.path.clone(); } }
@@ -497,16 +521,29 @@ impl eframe::App for Grifo {
         }
         style.visuals.extreme_bg_color = card_c();
         style.visuals.faint_bg_color = card_c();
+        style.visuals.window_rounding = Rounding::same(14.0);
+        style.visuals.menu_rounding = Rounding::same(10.0);
+        style.visuals.window_shadow = float_shadow();
+        style.visuals.popup_shadow = float_shadow();
+        style.visuals.window_stroke = Stroke::new(1.0, stroke_c());
+        style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, stroke_c());
+        style.spacing.button_padding = Vec2::new(12.0, 6.0);
+        style.spacing.interact_size.y = 28.0;
+        style.animation_time = HOVER_OUT;
         ctx.set_style(style);
 
         // ---- Rail (Glint) ----
         egui::SidePanel::left("rail").exact_width(252.0).resizable(false)
-            .frame(egui::Frame::none().fill(bg()).inner_margin(egui::Margin::symmetric(10.0,14.0)))
+            .frame(egui::Frame::none().fill(bg()).inner_margin(egui::Margin::symmetric(14.0,16.0)).stroke(Stroke::new(1.0, stroke_c())))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (r,_) = ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, Rounding::same(9.0), card_c());
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "G", egui::FontId::proportional(16.0), accent());
+                    if let Some(logo) = &self.logo {
+                        ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(34.0)));
+                    } else {
+                        let (r,_) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, Rounding::same(9.0), card_c());
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "G", egui::FontId::proportional(16.0), accent());
+                    }
                     ui.vertical(|ui| { ui.label(RichText::new("Grifo").size(16.0).strong().color(ink()));
                                        ui.label(RichText::new("Control de tráfico · gratis").size(11.0).color(muted())); });
                 });
@@ -521,8 +558,12 @@ impl eframe::App for Grifo {
                             ui.label(RichText::new(page.title()).color(ink()).size(13.5).strong_if(sel));
                             if !badge.is_empty() { ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(badge).color(faint()).size(11.5))); }
                         })).response;
-                    if resp.interact(egui::Sense::click()).clicked() { *cur = page; }
-                    if resp.hovered() && !sel { ui.painter().rect_filled(resp.rect, Rounding::same(8.0), hover_c()); }
+                    let resp = resp.interact(egui::Sense::click());
+                    if resp.clicked() { *cur = page; }
+                    let id = ui.id().with(("nav", page as u8));
+                    let t = ui.ctx().animate_bool_with_time(id, resp.hovered() && !sel, if resp.hovered() { HOVER_IN } else { HOVER_OUT });
+                    if t > 0.0 { ui.painter().rect_filled(resp.rect, Rounding::same(8.0), hover_c().gamma_multiply(t)); }
+                    if sel { let r = resp.rect; ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(r.left()-6.0, r.center().y-8.0), Vec2::new(3.0, 16.0)), Rounding::same(2.0), accent()); }
                 };
                 let sec = |ui: &mut egui::Ui, t: &str| { ui.add_space(12.0); ui.label(RichText::new(t).color(muted()).size(11.5).strong()); ui.add_space(4.0); };
                 sec(ui, "Tráfico");
@@ -551,6 +592,11 @@ impl eframe::App for Grifo {
         // ---- Hoja ----
         egui::CentralPanel::default().frame(egui::Frame::none().fill(sheet()).inner_margin(egui::Margin::symmetric(26.0,12.0)))
             .show(ctx, |ui| {
+                // Barra superior: arrastrar mueve la ventana (no tiene bordes de Windows); doble clic maximiza
+                let bar = egui::Rect::from_min_size(ui.max_rect().min - Vec2::new(26.0, 12.0), Vec2::new(ui.max_rect().width() + 52.0, 44.0));
+                let drag = ui.interact(bar, ui.id().with("titlebar"), egui::Sense::click_and_drag());
+                if drag.drag_started_by(egui::PointerButton::Primary) { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
+                if drag.double_clicked() { let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false)); ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!m)); }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("Este equipo  ›  {}", self.page.title())).color(muted()).size(13.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -710,8 +756,10 @@ impl Grifo {
                                 a.conns.to_string(), egui::FontId::proportional(13.0), ink());
                         });
                     }).response;
-                    if resp.interact(egui::Sense::click()).clicked() { self.selected = a.path.clone(); }
-                    if resp.hovered() && !sel { ui.painter().rect_filled(resp.rect, Rounding::same(10.0), hover_c()); }
+                    let resp = resp.interact(egui::Sense::click());
+                    if resp.clicked() { self.selected = a.path.clone(); }
+                    let t = ui.ctx().animate_bool_with_time(ui.id().with(("row", &a.path)), resp.hovered() && !sel, if resp.hovered() { HOVER_IN } else { HOVER_OUT });
+                    if t > 0.0 { ui.painter().rect_filled(resp.rect, Rounding::same(10.0), hover_c().gamma_multiply(t)); }
                 }
                 });
                 ui.add_space(10.0);
@@ -753,7 +801,7 @@ impl Grifo {
         row(ui, "Prioridad", "Crítica · Alta · Normal · Baja", a.priority.clone());
         row(ui, "Cuota", "Datos antes de aplicar una regla", "No instalada".into());
         // Gráfica 10 min
-        egui::Frame::none().fill(card_c()).stroke(Stroke::new(1.0, stroke_c())).rounding(Rounding::same(14.0))
+        egui::Frame::none().fill(card_c()).stroke(Stroke::new(1.0, stroke_c())).rounding(Rounding::same(14.0)).shadow(soft_shadow())
             .inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
                 ui.horizontal(|ui| { ui.label(RichText::new("Gráfica de tráfico").strong().color(ink()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new("últimos 10 min").color(faint()).size(11.5))); });
@@ -939,7 +987,8 @@ impl Grifo {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1440.0, 920.0])
-            .with_min_inner_size([1080.0, 680.0]).with_decorations(false).with_title("Grifo"),
+            .with_min_inner_size([1080.0, 680.0]).with_decorations(false).with_resizable(true).with_title("Grifo")
+            .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
         ..Default::default() };
     eframe::run_native("Grifo", options, Box::new(|_cc| Ok(Box::new(Grifo::new()))))
 }

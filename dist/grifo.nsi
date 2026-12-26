@@ -1,15 +1,18 @@
-; Grifo 1.0.1 — instalador con visual propia oscura tipo Glint (MUI2)
+; Grifo — instalador con visual propia oscura tipo Glint (MUI2)
 Unicode True
+!ifndef VERSION
+  !define VERSION "1.1.0"
+!endif
 Name "Grifo"
-OutFile "Grifo_1.0.1_x64-setup.exe"
+OutFile "Grifo_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Grifo"
 RequestExecutionLevel user
 Icon "..\assets\logo-grifo.ico"
 UninstallIcon "..\assets\logo-grifo.ico"
-VIProductVersion "1.0.1.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Grifo"
 VIAddVersionKey "FileDescription" "Grifo - control de trafico por aplicacion, gratis"
-VIAddVersionKey "FileVersion" "1.0.1.0"
+VIAddVersionKey "FileVersion" "${VERSION}.0"
 VIAddVersionKey "CompanyName" "Kevin Vazquez"
 SetCompressor /SOLID lzma
 InstProgressFlags smooth colored
@@ -60,7 +63,7 @@ Section "Grifo" SecMain
   CreateShortcut "$SMPROGRAMS\Grifo\Grifo.lnk" "$INSTDIR\Grifo.exe" "" "$INSTDIR\Grifo.exe" 0
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayName" "Grifo"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayVersion" "1.0.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayIcon" "$INSTDIR\Grifo.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "UninstallString" "$INSTDIR\uninstall.exe"
 SectionEnd

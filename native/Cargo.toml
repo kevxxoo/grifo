@@ -1,6 +1,6 @@
 [package]
 name="grifo"
-version="1.0.1"
+version="1.1.0"
 edition="2021"
 description="Grifo - control de ancho de banda por aplicacion para Windows, Rust nativo"
 authors=["Kevin Vazquez"]
@@ -8,6 +8,7 @@ authors=["Kevin Vazquez"]
 eframe={version="0.29",default-features=false,features=["default_fonts","glow","x11","wayland"]}
 serde={version="1",features=["derive"]}
 serde_json="1"
+image={version="0.25",default-features=false,features=["png"]}
 [profile.release]
 opt-level="s"
 lto=true
