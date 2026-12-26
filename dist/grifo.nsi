@@ -1,7 +1,7 @@
 ; Grifo — instalador con visual propia oscura tipo Glint (MUI2)
 Unicode True
 !ifndef VERSION
-  !define VERSION "1.1.0"
+  !define VERSION "1.2.0"
 !endif
 Name "Grifo"
 OutFile "Grifo_${VERSION}_x64-setup.exe"
@@ -73,6 +73,7 @@ Section "Uninstall"
   Delete "$DESKTOP\Grifo.lnk"
   RMDir /r "$SMPROGRAMS\Grifo"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Grifo"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd
