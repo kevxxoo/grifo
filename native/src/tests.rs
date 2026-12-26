@@ -1,0 +1,172 @@
+use crate::backend::*;
+use crate::store::*;
+use serde_json::json;
+use std::collections::HashMap;
+
+#[test]
+fn agrupa() {
+    let data = json!({"procs":{"10":{"name":"chrome","path":"C:\\Chrome\\chrome.exe"}},
+        "conns":[{"proto":"TCP","local":"192.168.1.5:5000","remote":"142.250.1.1:443","state":"Established","pid":10},
+                 {"proto":"UDP","local":"0.0.0.0:5353","remote":"","state":"Bound","pid":10}]});
+    let mut traffic = HashMap::new();
+    traffic.insert(10u32, [3000u64, 1500, 1000, 0]);
+    let (apps, conns) = group_apps(&data, &traffic, 1.5);
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].conns, 2);
+    assert_eq!(apps[0].dl, 2000);
+    assert_eq!(apps[0].lan_rx, 1000);
+    assert_eq!(conns.len(), 2);
+}
+#[test]
+fn claves_y_versiones() {
+    assert_eq!(policy_key("C:\\Program Files\\chrome.exe"), "chromeexe");
+    assert!(version_tuple("1.2.0") > version_tuple("1.1.0"));
+    assert_eq!(fmt_speed(2048, 0), "2.0 KB/s");
+    assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
+}
+#[test]
+fn zonas() {
+    assert!(remote_is_lan("192.168.1.20:8009"));
+    assert!(remote_is_lan("10.0.0.1:53"));
+    assert!(remote_is_lan("fe80::1:443"));
+    assert!(!remote_is_lan("142.250.72.14:443"));
+    assert!(!remote_is_lan("2a00:1450:4003::200e:443"));
+}
+#[test]
+fn horarios() {
+    let mut r = Rule { sched_on: true, from: "22:00".into(), to: "06:00".into(), ..Default::default() };
+    let at = |h, wd| Now { y: 2026, mo: 12, d: 26, h, mi: 0, s: 0, wd };
+    assert!(schedule_active(&r, &at(23, 5)));
+    assert!(schedule_active(&r, &at(3, 6)));
+    assert!(!schedule_active(&r, &at(12, 5)));
+    r.from = "08:00".into(); r.to = "17:00".into(); r.days = [true, true, true, true, true, false, false];
+    assert!(schedule_active(&r, &at(9, 0)));
+    assert!(!schedule_active(&r, &at(9, 5)));
+    r.sched_on = false;
+    assert!(schedule_active(&r, &at(3, 6)));
+}
+#[test]
+fn fechas() {
+    let n = days_from_civil(2026, 12, 26);
+    assert_eq!(civil_from_days(n), (2026, 12, 26));
+    assert_eq!(Now::key_of(n - 30), "2026-11-26");
+    assert_eq!(Now::parse_day("2026-12-26"), Some(n));
+}
+#[test]
+fn difuso() {
+    assert!(crate::fuzzy("act", "Ir a Actividad").is_some());
+    assert!(crate::fuzzy("xyz", "Ir a Actividad").is_none());
+    assert!(crate::fuzzy("estad", "Ir a Estadísticas").unwrap().0 > crate::fuzzy("estad", "Ajustes › Estadísticas y otras cosas largas").unwrap().0 - 100);
+}
+#[test]
+fn reglas_antiguas_se_leen() {
+    let r: Rules = serde_json::from_str(r#"{"C:\\a.exe":{"app":"a","path":"C:\\a.exe","dl_kbps":0,"ul_kbps":512,"blocked":false}}"#).unwrap();
+    let a = &r["C:\\a.exe"];
+    assert_eq!(a.ul_kbps, 512);
+    assert!(a.enabled);
+    assert_eq!(a.priority, "Normal");
+}
+#[test]
+fn dscp() {
+    assert_eq!(priority_dscp("Crítica"), Some(46));
+    assert_eq!(priority_dscp("Normal"), None);
+}
+
+// ---------- Render sin GPU para revisar la interfaz (cargo test render -- --ignored) ----------
+mod render {
+    use eframe::egui::{self, epaint::{ClippedPrimitive, Primitive}, Color32, ImageData, TextureId};
+    use std::collections::HashMap;
+
+    struct Tex { w: usize, h: usize, px: Vec<Color32> }
+    fn apply(texs: &mut HashMap<TextureId, Tex>, delta: &egui::TexturesDelta) {
+        for (id, d) in &delta.set {
+            let (w, h, px): (usize, usize, Vec<Color32>) = match &d.image {
+                ImageData::Color(c) => (c.size[0], c.size[1], c.pixels.clone()),
+                ImageData::Font(f) => (f.size[0], f.size[1], f.srgba_pixels(None).collect()),
+            };
+            match d.pos {
+                None => { texs.insert(*id, Tex { w, h, px }); }
+                Some([x0, y0]) => if let Some(t) = texs.get_mut(id) {
+                    for y in 0..h { for x in 0..w { if x0 + x < t.w && y0 + y < t.h { t.px[(y0 + y) * t.w + x0 + x] = px[y * w + x]; } } }
+                },
+            }
+        }
+    }
+    fn raster(prims: &[ClippedPrimitive], texs: &HashMap<TextureId, Tex>, w: usize, h: usize, ppp: f32, bg: Color32) -> Vec<[f32; 4]> {
+        let mut img = vec![[bg.r() as f32, bg.g() as f32, bg.b() as f32, 255.0]; w * h];
+        for p in prims {
+            let Primitive::Mesh(m) = &p.primitive else { continue };
+            let Some(t) = texs.get(&m.texture_id) else { continue };
+            let c = p.clip_rect;
+            let (cx0, cy0, cx1, cy1) = ((c.min.x * ppp).max(0.0) as i32, (c.min.y * ppp).max(0.0) as i32, ((c.max.x * ppp).ceil() as i32).min(w as i32), ((c.max.y * ppp).ceil() as i32).min(h as i32));
+            for tri in m.indices.chunks(3) {
+                let v = [&m.vertices[tri[0] as usize], &m.vertices[tri[1] as usize], &m.vertices[tri[2] as usize]];
+                let pts: Vec<(f32, f32)> = v.iter().map(|v| (v.pos.x * ppp, v.pos.y * ppp)).collect();
+                let area = (pts[1].0 - pts[0].0) * (pts[2].1 - pts[0].1) - (pts[2].0 - pts[0].0) * (pts[1].1 - pts[0].1);
+                if area.abs() < 1e-6 { continue; }
+                let x0 = (pts.iter().map(|p| p.0).fold(f32::MAX, f32::min).floor() as i32).max(cx0);
+                let x1 = (pts.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32).min(cx1);
+                let y0 = (pts.iter().map(|p| p.1).fold(f32::MAX, f32::min).floor() as i32).max(cy0);
+                let y1 = (pts.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32).min(cy1);
+                for y in y0..y1 { for x in x0..x1 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let w0 = ((pts[1].0 - px) * (pts[2].1 - py) - (pts[2].0 - px) * (pts[1].1 - py)) / area;
+                    let w1 = ((pts[2].0 - px) * (pts[0].1 - py) - (pts[0].0 - px) * (pts[2].1 - py)) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 { continue; }
+                    let u = w0 * v[0].uv.x + w1 * v[1].uv.x + w2 * v[2].uv.x;
+                    let vv = w0 * v[0].uv.y + w1 * v[1].uv.y + w2 * v[2].uv.y;
+                    let tx = ((u * t.w as f32 - 0.5).round().clamp(0.0, (t.w - 1) as f32)) as usize;
+                    let ty = ((vv * t.h as f32 - 0.5).round().clamp(0.0, (t.h - 1) as f32)) as usize;
+                    let tc = t.px[ty * t.w + tx];
+                    let col = |i: usize| w0 * v[0].color[i] as f32 + w1 * v[1].color[i] as f32 + w2 * v[2].color[i] as f32;
+                    let src = [col(0) * tc[0] as f32 / 255.0, col(1) * tc[1] as f32 / 255.0, col(2) * tc[2] as f32 / 255.0, col(3) * tc[3] as f32 / 255.0];
+                    let d = &mut img[y as usize * w + x as usize];
+                    let ia = 1.0 - src[3] / 255.0;
+                    for i in 0..3 { d[i] = src[i] + d[i] * ia; }
+                } }
+            }
+        }
+        img
+    }
+    pub fn shot(app: &mut crate::Grifo, name: &str, w: f32, h: f32) {
+        let ctx = egui::Context::default();
+        let mut texs = HashMap::new();
+        let mut last = None;
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))), ..Default::default() };
+            let out = ctx.run(input, |ctx| app.frame(ctx));
+            apply(&mut texs, &out.textures_delta);
+            last = Some(out);
+        }
+        let out = last.unwrap();
+        let prims = ctx.tessellate(out.shapes, 1.0);
+        let img = raster(&prims, &texs, w as usize, h as usize, 1.0, crate::theme::t().chrome);
+        let mut buf = image::RgbaImage::new(w as u32, h as u32);
+        for (i, p) in img.iter().enumerate() { buf.put_pixel((i % w as usize) as u32, (i / w as usize) as u32, image::Rgba([p[0].min(255.0) as u8, p[1].min(255.0) as u8, p[2].min(255.0) as u8, 255])); }
+        let dir = std::env::var("GRIFO_SHOTS").unwrap_or_else(|_| "/tmp".into());
+        buf.save(format!("{dir}/{name}.png")).unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn render() {
+    use crate::{Grifo, Page};
+    for i in 0..4 { crate::core::core().ingest(demo_snapshot(i)); }
+    let names: Vec<String> = std::env::var("GRIFO_PAGES").unwrap_or_default().split(',').map(String::from).collect();
+    let pages: Vec<(Page, String)> = names.into_iter().filter_map(|n| Page::ALL.iter().find(|p| format!("{:?}", p).to_lowercase() == n).map(|p| (*p, n))).collect();
+    let light = std::env::var("GRIFO_LIGHT").is_ok();
+    let mut s = crate::core::core().settings.clone();
+    s.theme = if light { 0 } else { 1 };
+    crate::core::core().update_settings(s);
+    for (p, n) in pages {
+        let mut app = Grifo::new();
+        app.page = p;
+        app.page_since = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        if let Ok(sp) = std::env::var("GRIFO_SETTINGS_PAGE") { app.settings_page = sp.parse().unwrap_or(0); }
+        if std::env::var("GRIFO_PALETTE").is_ok() { app.palette = Some(crate::PaletteState { query: "es".into(), sel: 0, opened: std::time::Instant::now() - std::time::Duration::from_secs(5) }); }
+        if std::env::var("GRIFO_DIALOG").is_ok() { app.dialog = Some(crate::Dialog::Rule(Rule { app: "uTorrent".into(), path: "C:\\Program Files\\uTorrent\\uTorrent.exe".into(), ul_kbps: 512, sched_on: true, ..Default::default() }, true)); }
+        render::shot(&mut app, &format!("{n}{}", if light { "-claro" } else { "" }), 1360.0, 860.0);
+    }
+}

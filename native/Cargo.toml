@@ -1,6 +1,6 @@
 [package]
 name="grifo"
-version="1.1.0"
+version="1.2.0"
 edition="2021"
 description="Grifo - control de ancho de banda por aplicacion para Windows, Rust nativo"
 authors=["Kevin Vazquez"]
@@ -18,4 +18,4 @@ panic="abort"
 [build-dependencies]
 embed-resource="3"
 [target.'cfg(windows)'.dependencies]
-windows-sys={version="0.59",features=["Win32_Foundation","Win32_System_Diagnostics_Etw","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_Time","Win32_Storage_FileSystem"]}
+windows-sys={version="0.59",features=["Win32_Foundation","Win32_System_Diagnostics_Etw","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_System_Time","Win32_Storage_FileSystem","Win32_System_LibraryLoader","Win32_System_SystemInformation","Win32_System_Threading","Win32_Security"]}

@@ -6,10 +6,16 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 ![Grifo](captura-ambos-modos.png)
 
 ## Qué hace
-Actividad en vivo por aplicación, filtros, aplicaciones, redes (Internet/red
-local), reglas con programador, bloqueador (permitir/denegar/preguntar),
-prioridades, cuotas, estadísticas, historial y ajustes. Actualización dentro
-de la app desde GitHub Releases.
+- **Actividad** en vivo por aplicación (ETW), con límites, bloqueo y menú contextual.
+- **Filtros** guardados (nombre, ruta, IP remota, puerto o zona) y apps ocultas.
+- **Aplicaciones** conocidas con sus reglas, **Redes** (Internet / red local por separado).
+- **Reglas** con programador por horas y días; se reaplican al arrancar.
+- **Bloqueador** con modos Permitir / Preguntar / Denegar para apps nuevas.
+- **Prioridades** con marcas DSCP (QoS), **Cuotas** diarias o mensuales que limitan, bloquean o avisan.
+- **Estadísticas** e **Historial** guardados por día en `~/.grifo` (JSON y CSV).
+- **Ajustes** reales en `~/.grifo/settings.json`: tema, acento, unidades, inicio con Windows,
+  cerrar a la bandeja (icono con velocidad en vivo), comprobar actualizaciones.
+- **Paleta de comandos** (Ctrl+K) para saltar a secciones, apps y acciones.
 
 ## Límites reales (honestidad)
 - Subida por app: real, con QoS de Windows (pide administrador).
@@ -27,5 +33,5 @@ Windows QoS and blocking via Windows Firewall (admin required); download
 limits per app are stored but cannot be enforced by QoS. Donations (USDT
 BEP20): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
 
-MIT License. Visual inspired by modern dark desktop apps; code is original,
-no third-party brand assets.
+MIT License. El diseño está portado de [Glint](https://github.com/shadijhade/glint)
+(MIT, © 2025-2026 Shadi Sadi): ver `NOTICE`.
