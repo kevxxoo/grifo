@@ -10,6 +10,7 @@ mod icons;
 mod kit;
 mod pages;
 mod settings_page;
+mod setup;
 mod store;
 mod system;
 mod theme;
@@ -747,6 +748,8 @@ impl eframe::App for Grifo {
 }
 
 fn main() -> eframe::Result {
+    // El mismo .exe renombrado a setup/uninstall actúa como instalador.
+    if setup::should_run() { return setup::run(); }
     let tray_start = std::env::args().any(|a| a == "--tray");
     if !system::single_instance() { return Ok(()); }
     let settings = core().settings.clone();
