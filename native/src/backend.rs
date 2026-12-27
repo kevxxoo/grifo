@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.1";
+pub const VERSION: &str = "1.3.2";
 pub const UPDATE_REPO: &str = "kevxxoo/grifo";
 
 #[derive(Clone, Default, Debug)]
@@ -20,6 +20,7 @@ pub struct AppRow {
     pub rx_bytes: u64, pub tx_bytes: u64,    // bytes del intervalo
     pub lan_rx: u64, pub lan_tx: u64,        // bytes del intervalo dentro de la red local
     pub conns: u64, pub established: u64, pub remotes: Vec<String>,
+    pub score: u64, // tráfico reciente suavizado (orden estable tipo NetLimiter)
 }
 #[derive(Clone, Default, Debug)]
 pub struct Conn { pub app: String, pub path: String, pub pid: i64, pub proto: String, pub local: String, pub remote: String, pub state: String }
@@ -200,9 +201,38 @@ pub fn group_apps(data: &Value, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (V
         e.ul += (b[1] as f64 / dt) as u64;
     }
     let mut apps: Vec<AppRow> = by.into_values().collect();
-    apps.sort_by(|a, b| (b.dl + b.ul).cmp(&(a.dl + a.ul)).then(b.conns.cmp(&a.conns)).then(a.name.cmp(&b.name)));
+    ordenar_actividad(&mut apps);
     out.sort_by(|a, b| a.app.cmp(&b.app));
     (apps, out)
+}
+
+
+/// Orden de Actividad como NetLimiter: primero las apps con conexión/tráfico
+/// en vivo, por tráfico (bajada+subida) descendente; las sin conexión, al
+/// final. El tráfico se suaviza con una media reciente (EMA) para que la
+/// lista no salte en cada refresco: una app solo cambia de puesto cuando el
+/// cambio es claro y sostenido, no por un pico de un intervalo.
+static SCORE_EMA: std::sync::Mutex<Option<HashMap<String, f64>>> = std::sync::Mutex::new(None);
+pub fn ordenar_actividad(apps: &mut Vec<AppRow>) {
+    if let Ok(mut g) = SCORE_EMA.lock() {
+        let ema = g.get_or_insert_with(HashMap::new);
+        let vivas: std::collections::HashSet<String> = apps.iter()
+            .map(|a| if a.path.is_empty() { a.name.clone() } else { a.path.clone() }).collect();
+        ema.retain(|k, v| { *v *= 0.85; vivas.contains(k) || *v > 64.0 });
+        for a in apps.iter_mut() {
+            let key = if a.path.is_empty() { a.name.clone() } else { a.path.clone() };
+            let ahora = (a.dl + a.ul) as f64;
+            let e = ema.entry(key).or_insert(ahora);
+            *e = *e * 0.65 + ahora * 0.35;
+            a.score = *e as u64;
+        }
+    }
+    let con_conexion = |a: &AppRow| a.conns > 0 || a.dl + a.ul > 0;
+    apps.sort_by(|a, b| con_conexion(b).cmp(&con_conexion(a))
+        .then(b.score.cmp(&a.score))
+        .then((b.dl + b.ul).cmp(&(a.dl + a.ul)))
+        .then(b.conns.cmp(&a.conns))
+        .then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
 }
 
 pub fn demo_snapshot(seq: u64) -> Snapshot {
@@ -215,14 +245,15 @@ pub fn demo_snapshot(seq: u64) -> Snapshot {
         ("MsMpEng", "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe", 8192, 4096, 4),
         ("OneDrive", "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe", 0, 524288, 7),
         ("obs64", "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe", 0, 2097152, 3)];
-    let apps: Vec<AppRow> = base.iter().enumerate().map(|(i, (n, p, dl, ul, c))| {
+    let mut apps: Vec<AppRow> = base.iter().enumerate().map(|(i, (n, p, dl, ul, c))| {
         let w = 0.8 + (((seq + i as u64 * 7) % 10) as f64) * 0.05;
         let (d, u) = ((*dl as f64 * w) as u64, (*ul as f64 * w) as u64);
         let lan = if *n == "svchost" || *n == "Spotify" { 0.5 } else { 0.05 };
         AppRow { name: n.to_string(), path: p.to_string(), pid: 1000 + i as i64, dl: d, ul: u, rx_bytes: d * 3 / 2, tx_bytes: u * 3 / 2,
             lan_rx: (d as f64 * 1.5 * lan) as u64, lan_tx: (u as f64 * 1.5 * lan) as u64, conns: *c, established: c.saturating_sub(2),
-            remotes: vec!["142.250.72.14:443".into(), "192.168.1.20:8009".into()] }
+            remotes: vec!["142.250.72.14:443".into(), "192.168.1.20:8009".into()], ..Default::default() }
     }).collect();
+    ordenar_actividad(&mut apps);
     let conns = apps.iter().flat_map(|a| a.remotes.iter().map(move |r| Conn { app: a.name.clone(), path: a.path.clone(), pid: a.pid, proto: "TCP".into(), local: "192.168.1.5:50123".into(), remote: r.clone(), state: "Established".into() })).collect();
     let (rx, tx): (u64, u64) = (apps.iter().map(|a| a.dl).sum(), apps.iter().map(|a| a.ul).sum());
     let lan = [apps.iter().map(|a| a.lan_rx).sum::<u64>(), apps.iter().map(|a| a.lan_tx).sum::<u64>()];

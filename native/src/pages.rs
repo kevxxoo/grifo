@@ -31,7 +31,18 @@ impl Grifo {
     }
     fn visible_apps(&self) -> Vec<AppRow> {
         let q = self.search.to_lowercase();
-        self.snap.apps.iter().filter(|a| {
+        // Como NetLimiter: primero las que tienen conexión (ya ordenadas por
+        // tráfico reciente en el backend) y al final las conocidas sin
+        // conexión ahora, por uso de hoy y nombre.
+        let mut todas: Vec<AppRow> = self.snap.apps.clone();
+        let vivas: std::collections::HashSet<&str> = self.snap.apps.iter().map(|a| a.path.as_str()).collect();
+        let mut sin_conexion: Vec<AppRow> = self.all_apps().into_iter()
+            .filter(|(p, _)| !vivas.contains(p.as_str()))
+            .map(|(p, n)| AppRow { name: n, path: p, ..Default::default() }).collect();
+        sin_conexion.sort_by(|a, b| self.today_bytes(&b.path).cmp(&self.today_bytes(&a.path))
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        todas.extend(sin_conexion);
+        todas.iter().filter(|a| {
             let hidden = self.settings.hidden.contains(&a.path);
             let text = q.is_empty() || a.name.to_lowercase().contains(&q) || a.path.to_lowercase().contains(&q) || a.remotes.iter().any(|r| r.contains(&q));
             let f = match self.filter {
@@ -60,9 +71,10 @@ impl Grifo {
         if s != self.settings { core().update_settings(s); }
         self.admin_banner(ui);
         // Chips: vistas fijas y filtros guardados
-        let counts = [self.snap.apps.iter().filter(|a| !self.settings.hidden.contains(&a.path)).count(),
-            self.snap.apps.iter().filter(|a| a.established > 0).count(), self.snap.apps.iter().filter(|a| a.established == 0).count(),
-            self.snap.apps.iter().filter(|a| self.rules.contains_key(&a.path)).count(), self.settings.hidden.len()];
+        let visibles = self.visible_apps();
+        let counts = [visibles.iter().filter(|a| !self.settings.hidden.contains(&a.path)).count(),
+            visibles.iter().filter(|a| a.established > 0).count(), visibles.iter().filter(|a| a.established == 0).count(),
+            visibles.iter().filter(|a| self.rules.contains_key(&a.path)).count(), self.settings.hidden.len()];
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(sp(1.5), sp(1.5));
             for (i, n) in BUILTIN.iter().enumerate() {
