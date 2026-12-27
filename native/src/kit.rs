@@ -449,6 +449,47 @@ pub fn table_header(ui: &mut Ui, cols: &[(&str, f32)]) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().line_segment([r.left_center(), r.right_center()], Stroke::new(1.0_f32, tk.border));
 }
+/// Cabecera de tabla ordenable: cada columna es clicable (mano + hover),
+/// la activa lleva flecha de dirección en el acento. Devuelve la columna
+/// tocada. `active` = (columna, ascendente).
+pub fn sortable_table_header(ui: &mut Ui, cols: &[(&str, f32)], active: Option<(usize, bool)>) -> Option<usize> {
+    let tk = t();
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, (name, w)) in cols.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(vec2(*w, 28.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let is_active = active.map(|(c, _)| c) == Some(i);
+            if is_active {
+                ui.painter().rect_filled(r.shrink2(vec2(1.0, 3.0)), th::RADIUS_SM, tk.selected);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r.shrink2(vec2(1.0, 3.0)), th::RADIUS_SM, tk.hover);
+            }
+            let color = if is_active { tk.primary } else if resp.hovered() { tk.foreground } else { tk.muted_fg };
+            let g = ui.painter().layout_no_wrap(name.to_string(), th::font(th::XS), color);
+            let tx = r.left() + sp(2.0);
+            ui.painter().galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), color);
+            // Flecha pintada (no glifo): dirección en la activa, pista tenue al pasar el ratón.
+            if is_active || resp.hovered() {
+                let asc = if is_active { active.unwrap().1 } else { false };
+                let cx = (tx + g.size().x + 9.0).min(r.right() - 7.0);
+                let cy = r.center().y;
+                let (top, bot) = if asc { (cy - 3.0, cy + 3.0) } else { (cy + 3.0, cy - 3.0) };
+                let pts = vec![pos2(cx - 4.0, bot), pos2(cx + 4.0, bot), pos2(cx, top)];
+                ui.painter().add(egui::Shape::convex_polygon(pts, if is_active { tk.primary } else { tk.faint }, Stroke::NONE));
+            }
+            let tip = if is_active {
+                if active.unwrap().1 { format!("Ordenado por {name}, de menor a mayor · toca para invertir, otra vez para el orden de siempre") }
+                else { format!("Ordenado por {name}, de mayor a menor · toca para invertir, otra vez para el orden de siempre") }
+            } else { format!("Ordenar por {name}") };
+            if resp.on_hover_text(tip).clicked() { clicked = Some(i); }
+        }
+    });
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().line_segment([r.left_center(), r.right_center()], Stroke::new(1.0_f32, tk.border));
+    clicked
+}
 /// Fila de tabla clicable con hover/selección de Glint. `cells` pinta cada celda en su rectángulo.
 pub fn table_row(ui: &mut Ui, id: Id, widths: &[f32], selected: bool, mut cells: impl FnMut(&mut Ui, usize, Rect)) -> Response {
     let tk = t();

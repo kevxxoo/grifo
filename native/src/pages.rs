@@ -87,6 +87,11 @@ impl Grifo {
                 if kit::chip(ui, &f.name, self.filter == i + 5, Some(th::ACCENTS[(i + 2) % th::ACCENTS.len()].1).map(|c| Color32::from_rgb(c.0, c.1, c.2)), Some(n)).clicked() { self.filter = i + 5; }
             }
             if kit::chip(ui, "+ Filtro", false, None, None).on_hover_text("Crear un filtro guardado").clicked() { self.dialog = Some(Dialog::Filter(Filter::default(), None)); }
+            if let Some(col) = self.sort_col.clone() {
+                let dir = match (col.as_str(), self.sort_asc) { ("Aplicación", true) => "A a Z", ("Aplicación", false) => "Z a A", (_, true) => "menor primero", (_, false) => "mayor primero" };
+                let txt = format!("Orden: {} ({}) · quitar", col, dir);
+                if kit::chip(ui, &txt, true, Some(tk.primary), None).on_hover_text("Quitar el orden y volver al de siempre (con conexión primero)").clicked() { self.sort_col = None; }
+            }
         });
         ui.add_space(sp(2.0));
         let total_w = ui.available_width();
@@ -148,7 +153,34 @@ impl Grifo {
 
     fn activity_table(&mut self, ui: &mut Ui, width: f32, height: f32) {
         let tk = t();
-        let apps = self.visible_apps();
+        let mut apps = self.visible_apps();
+        // Orden por cabecera (filtro al tocar): sin tocar nada manda el orden
+        // NetLimiter de visible_apps; el sort estable lo conserva en empates.
+        if let Some(col) = self.sort_col.clone() {
+            let asc = self.sort_asc;
+            let rules = &self.rules;
+            let known = &self.known;
+            let today = &self.today;
+            let key = |a: &AppRow| -> (u64, String) {
+                let rule = rules.get(&a.path);
+                match col.as_str() {
+                    "Aplicación" => (0, a.name.to_lowercase()),
+                    "Bajada" => (a.dl, String::new()),
+                    "Subida" => (a.ul, String::new()),
+                    "Lím. bajada" => (rule.map(|r| r.dl_kbps as u64).unwrap_or(0), String::new()),
+                    "Lím. subida" => (rule.map(|r| r.ul_kbps as u64).unwrap_or(0), String::new()),
+                    "Bloqueo" => ((rule.map(|r| r.blocked).unwrap_or(false) || known.get(&a.path).map(|k| k.decision != 0).unwrap_or(false)) as u64, String::new()),
+                    "Prioridad" => (match rule.map(|r| r.priority.as_str()) { Some("Crítica") => 3, Some("Alta") => 2, Some("Baja") => 0, _ => 1 }, String::new()),
+                    "Descargado" => (today.apps.get(&a.path).map(|x| x.rx).unwrap_or(0), String::new()),
+                    "Enviado" => (today.apps.get(&a.path).map(|x| x.tx).unwrap_or(0), String::new()),
+                    _ => (a.conns, String::new()), // Conex.
+                }
+            };
+            apps.sort_by(|a, b| {
+                let ord = key(a).cmp(&key(b));
+                if asc { ord } else { ord.reverse() }
+            });
+        }
         let wide = width > 820.0;
         // Columnas de NetLimiter: velocidad, límites, bloqueo, prioridad, conexiones y totales.
         let mut cols: Vec<(&str, f32)> = vec![("Aplicación", 0.0), ("Bajada", 100.0), ("Subida", 100.0), ("Lím. bajada", 78.0), ("Lím. subida", 78.0), ("Bloqueo", 48.0)];
@@ -157,7 +189,18 @@ impl Grifo {
         let fixed: f32 = cols.iter().map(|c| c.1).sum();
         cols[0].1 = (width - fixed - 4.0).max(150.0);
         let widths: Vec<f32> = cols.iter().map(|c| c.1).collect();
-        kit::table_header(ui, &cols);
+        let active = self.sort_col.as_ref().and_then(|c| cols.iter().position(|(n, _)| n == c)).map(|i| (i, self.sort_asc));
+        if let Some(i) = kit::sortable_table_header(ui, &cols, active) {
+            let name = cols[i].0;
+            if self.sort_col.as_deref() == Some(name) {
+                // Segundo toque invierte; el tercero vuelve al orden de siempre.
+                let first_asc = name == "Aplicación";
+                if self.sort_asc == first_asc { self.sort_asc = !first_asc; } else { self.sort_col = None; }
+            } else {
+                self.sort_col = Some(name.to_string());
+                self.sort_asc = name == "Aplicación"; // nombre A-Z; el resto, mayor primero
+            }
+        }
         if apps.is_empty() {
             let (title, body) = match self.filter {
                 4 => ("No hay apps ocultas", "Oculta una app desde su menú (clic derecho) para quitarla de la vista."),

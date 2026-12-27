@@ -94,6 +94,7 @@ pub struct Grifo {
     pub settings: Settings, pub snap: Snapshot, pub rules: Rules, pub quotas: Quotas, pub known: KnownApps, pub today: DayStats,
     pub ring: Vec<(u64, u64)>, pub app_ring: Vec<(u64, u64)>, pub notices: Vec<Notice>, pub pending: Vec<(String, String)>,
     pub selected: String, pub filter: usize, pub search: String,
+    pub sort_col: Option<String>, pub sort_asc: bool, // orden de Actividad; None = NetLimiter
     pub dialog: Option<Dialog>, pub palette: Option<PaletteState>,
     pub settings_page: usize, pub settings_search: String,
     pub stats_period: usize, pub stats_cache: Option<(usize, Instant, Vec<DayStats>)>,
@@ -111,7 +112,7 @@ impl Grifo {
         Self { page: Page::Actividad, back: Vec::new(), fwd: Vec::new(), page_since: Instant::now(),
             settings, snap: Snapshot::default(), rules: Rules::new(), quotas: Quotas::new(), known: KnownApps::new(), today: DayStats::default(),
             ring: Vec::new(), app_ring: Vec::new(), notices: Vec::new(), pending: Vec::new(),
-            selected: String::new(), filter: 0, search: String::new(), dialog: None, palette: None,
+            selected: String::new(), filter: 0, search: String::new(), sort_col: None, sort_asc: false, dialog: None, palette: None,
             settings_page: 0, settings_search: String::new(), stats_period: 0, stats_cache: None,
             hist_day: 0, hist_zone: 0, hist_search: String::new(), hist_cache: None, apps_search: String::new(),
             update_text: "Sin comprobar todavía.".into(), update_url: None, update_rx: None,
