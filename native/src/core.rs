@@ -87,8 +87,8 @@ impl Core {
         while self.ring.len() > RING { self.ring.pop_front(); }
         let mut live: HashSet<&str> = HashSet::new();
         for a in &snap.apps {
-            let key = if a.path.is_empty() { a.name.clone() } else { a.path.clone() };
-            live.insert(&a.path);
+            let key = a.key.clone();
+            live.insert(&a.key);
             self.names.insert(key.clone(), a.name.clone());
             let r = self.app_ring.entry(key).or_default();
             r.push_back((a.dl, a.ul));

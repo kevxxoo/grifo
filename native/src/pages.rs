@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 const BUILTIN: [&str; 5] = ["Todo", "En línea", "Sin conexión", "Con regla", "Ocultas"];
 
 impl Grifo {
-    fn app_conns<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Conn> + 'a { self.snap.conns.iter().filter(move |c| c.path == path) }
+    fn app_conns<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a Conn> + 'a { self.snap.conns.iter().filter(move |c| c.key == key) }
     pub fn matches_filter(&self, a: &AppRow, f: &Filter) -> bool {
         let v = f.value.trim().to_lowercase();
         if v.is_empty() { return true; }
-        let remotes: Vec<String> = { let mut r: Vec<String> = self.app_conns(&a.path).map(|c| c.remote.clone()).collect(); r.extend(a.remotes.iter().cloned()); r };
+        let remotes: Vec<String> = { let mut r: Vec<String> = self.app_conns(&a.key).map(|c| c.remote.clone()).collect(); r.extend(a.remotes.iter().cloned()); r };
         match f.field {
-            0 => a.name.to_lowercase().contains(&v),
+            0 => a.name.to_lowercase().contains(&v) || a.tech.to_lowercase().contains(&v) || a.detail.to_lowercase().contains(&v),
             1 => a.path.to_lowercase().contains(&v),
             2 => remotes.iter().any(|r| r.to_lowercase().starts_with(&v)),
             3 => remotes.iter().any(|r| backend::remote_port(r).map(|p| p.to_string() == v).unwrap_or(false)),
@@ -38,13 +38,13 @@ impl Grifo {
         let vivas: std::collections::HashSet<&str> = self.snap.apps.iter().map(|a| a.path.as_str()).collect();
         let mut sin_conexion: Vec<AppRow> = self.all_apps().into_iter()
             .filter(|(p, _)| !vivas.contains(p.as_str()))
-            .map(|(p, n)| AppRow { name: n, path: p, ..Default::default() }).collect();
+            .map(|(p, n)| AppRow { name: n.clone(), tech: n, key: p.clone(), icon_path: p.clone(), path: p, ..Default::default() }).collect();
         sin_conexion.sort_by(|a, b| self.today_bytes(&b.path).cmp(&self.today_bytes(&a.path))
             .then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         todas.extend(sin_conexion);
         todas.iter().filter(|a| {
             let hidden = self.settings.hidden.contains(&a.path);
-            let text = q.is_empty() || a.name.to_lowercase().contains(&q) || a.path.to_lowercase().contains(&q) || a.remotes.iter().any(|r| r.contains(&q));
+            let text = q.is_empty() || a.name.to_lowercase().contains(&q) || a.tech.to_lowercase().contains(&q) || a.detail.to_lowercase().contains(&q) || a.path.to_lowercase().contains(&q) || a.remotes.iter().any(|r| r.contains(&q));
             let f = match self.filter {
                 0 => !hidden, 1 => !hidden && a.established > 0, 2 => !hidden && a.established == 0,
                 3 => !hidden && self.rules.contains_key(&a.path), 4 => hidden,
@@ -157,7 +157,7 @@ impl Grifo {
             ui.allocate_ui(vec2(width, height), |ui| { ui.set_min_height(height); kit::empty_state(ui, Icon::Activity, title, body, None); });
             return;
         }
-        let tex = self.textures(ui.ctx(), apps.iter().map(|a| a.path.clone()));
+        let tex = self.textures(ui.ctx(), apps.iter().map(|a| if a.icon_path.is_empty() { a.path.clone() } else { a.icon_path.clone() }));
         let mut actions: Vec<(String, u8)> = Vec::new(); // (ruta, 0 seleccionar · 1 editar · 2 bloquear · 3 menú)
         let units = self.units();
         let measured = self.snap.etw_ok || self.snap.demo;
@@ -166,8 +166,8 @@ impl Grifo {
         let mut flat: Vec<(usize, Option<Conn>)> = Vec::new();
         for (i, a) in apps.iter().enumerate() {
             flat.push((i, None));
-            if self.expanded.contains(&a.path) {
-                for c in self.app_conns(&a.path).filter(|c| backend::meaningful_remote(&c.remote) || c.proto == "UDP").take(40) { flat.push((i, Some(c.clone()))); }
+            if self.expanded.contains(&a.key) {
+                for c in self.app_conns(&a.key).filter(|c| backend::meaningful_remote(&c.remote) || c.proto == "UDP").take(40) { flat.push((i, Some(c.clone()))); }
             }
         }
         egui::ScrollArea::vertical().id_salt("acts").max_height(height).auto_shrink([false, false]).show_rows(ui, row_h, flat.len(), |ui, range| {
@@ -176,7 +176,7 @@ impl Grifo {
                 let a = &apps[*ai];
                 if let Some(c) = conn {
                     let lan = backend::remote_is_lan(&c.remote);
-                    kit::table_row(ui, Id::new(("conn", &a.path, &c.local, &c.remote)), &widths, false, |ui, i, r| match cols[i].0 {
+                    kit::table_row(ui, Id::new(("conn", &a.key, &c.local, &c.remote)), &widths, false, |ui, i, r| match cols[i].0 {
                         "Aplicación" => {
                             let target = if c.remote.is_empty() { format!("{} {} (escuchando)", c.proto, c.local) } else { format!("{} {}", c.proto, c.remote) };
                             ui.painter().line_segment([pos2(r.left() + 10.0, r.top()), pos2(r.left() + 10.0, r.center().y)], Stroke::new(1.0_f32, tk.border));
@@ -195,15 +195,15 @@ impl Grifo {
                 let applied = core().applied(&a.path);
                 let blocked = rule.blocked || applied.blocked || self.known.get(&a.path).map(|k| k.decision != 0).unwrap_or(false);
                 let quota = self.quotas.get(&a.path).cloned();
-                let sel = self.selected == a.path;
-                let id = Id::new(("act", &a.path));
-                let t_icon = tex.get(&a.path).and_then(|t| t.as_ref());
+                let sel = self.selected == a.key;
+                let id = Id::new(("act", &a.key));
+                let t_icon = tex.get(if a.icon_path.is_empty() { &a.path } else { &a.icon_path }).and_then(|t| t.as_ref());
                 let mut cell_clicks: Vec<u8> = Vec::new();
                 let resp = kit::table_row(ui, id, &widths, sel, |ui, i, r| {
                     let col = cols[i].0;
                     match col {
                         "Aplicación" => {
-                            let open = self.expanded.contains(&a.path);
+                            let open = self.expanded.contains(&a.key);
                             let cr = Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), Vec2::splat(18.0));
                             let cresp = ui.interact(cr, id.with("exp"), Sense::click());
                             if cresp.hovered() { ui.painter().rect_filled(cr, th::RADIUS_SM, tk.hover); }
@@ -212,7 +212,19 @@ impl Grifo {
                             let ir = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), Vec2::splat(20.0));
                             paint_icon(ui, ir, &a.name, t_icon);
                             let tr = Rect::from_min_max(pos2(ir.right() + sp(2.5), r.top()), r.max);
-                            kit::cell_text(ui, tr, &a.name, if blocked { tk.faint } else { tk.foreground });
+                            // Nombre amigable y, en tenue, el técnico/servicio:
+                            // «ExpressVPN (WireGuard)  wgservice»,
+                            // «Windows Update  svchost · wuauserv, BITS».
+                            let main_col = if blocked { tk.faint } else { tk.foreground };
+                            let g = ui.painter().layout(a.name.clone(), th::font(th::SM - 0.5), main_col, f32::INFINITY);
+                            let clip = ui.painter().with_clip_rect(tr);
+                            clip.galley(pos2(tr.left(), tr.center().y - g.size().y / 2.0), g.clone(), main_col);
+                            if !a.detail.is_empty() {
+                                let dx = tr.left() + g.size().x + 8.0;
+                                if dx < tr.right() - 24.0 {
+                                    kit::cell_text(ui, Rect::from_min_max(pos2(dx, tr.top()), tr.max), &a.detail, tk.faint);
+                                }
+                            }
                             if let Some(q) = &quota { if q.triggered { ui.painter().circle_filled(pos2(r.right() - 6.0, r.center().y), 3.5, tk.warning); } }
                         }
                         "Bajada" => if measured { speed_cell(ui, r, Icon::Down, &fmt_speed(a.dl, units), if a.dl > 0 { tk.dl } else { tk.faint }) } else { kit::cell_text(ui, r, "—", tk.faint) },
@@ -251,15 +263,15 @@ impl Grifo {
                         _ => kit::cell_text(ui, r, &a.conns.to_string(), tk.foreground),
                     }
                 });
-                for c in cell_clicks { actions.push((a.path.clone(), c)); }
-                if resp.clicked() { actions.push((a.path.clone(), 0)); }
-                if resp.double_clicked() { actions.push((a.path.clone(), 1)); }
+                for c in cell_clicks { actions.push((a.key.clone(), c)); }
+                if resp.clicked() { actions.push((a.key.clone(), 0)); }
+                if resp.double_clicked() { actions.push((a.key.clone(), 1)); }
                 let a2 = a.clone();
                 resp.context_menu(|ui| { self.app_menu(ui, &a2); });
             }
         });
         for (p, act) in actions {
-            let Some(a) = self.snap.apps.iter().find(|x| x.path == p).cloned() else { continue };
+            let Some(a) = self.snap.apps.iter().find(|x| x.key == p).cloned() else { continue };
             match act {
                 0 => self.selected = p,
                 1 => { self.selected = p; self.dialog = Some(Dialog::Rule(self.rule_for(&a), self.rules.contains_key(&a.path))); }
@@ -276,7 +288,7 @@ impl Grifo {
         let tk = t();
         ui.horizontal(|ui| {
             ui.add_space(sp(1.5));
-            let tex = self.app_texture(ui.ctx(), &a.path);
+            let tex = self.app_texture(ui.ctx(), if a.icon_path.is_empty() { &a.path } else { &a.icon_path });
             let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
             paint_icon(ui, r, &a.name, tex.as_ref());
             ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 0.0; kit::semi(ui, &a.name, th::SM, tk.foreground); kit::label(ui, format!("{} conexiones · hoy {}", a.conns, fmt_bytes(self.today_bytes(&a.path))), th::XS, tk.muted_fg); });
@@ -295,7 +307,7 @@ impl Grifo {
         let hidden = self.settings.hidden.contains(&a.path);
         if kit::menu_item(ui, Some(if hidden { Icon::Eye } else { Icon::EyeOff }), if hidden { "Mostrar en la lista" } else { "Ocultar de la lista" }, "", false).clicked() { self.hide(&a.path, !hidden); ui.close_menu(); }
         if kit::menu_item(ui, Some(Icon::List), "Reglas…", "", false).clicked() { self.go(Page::Reglas); ui.close_menu(); }
-        let open = self.expanded.contains(&a.path);
+        let open = self.expanded.contains(&a.key);
         if kit::menu_item(ui, Some(if open { Icon::ChevronUp } else { Icon::ChevronDown }), if open { "Ocultar conexiones" } else { "Ver conexiones" }, "", false).clicked() { if open { self.expanded.remove(&a.path); } else { self.expanded.insert(a.path.clone()); } ui.close_menu(); }
         kit::menu_separator(ui);
         if kit::menu_item(ui, Some(Icon::Folder), "Abrir ubicación del archivo", "", false).clicked() { crate::system::reveal(&a.path); ui.close_menu(); }
@@ -327,7 +339,7 @@ impl Grifo {
         ui.painter().rect(ir, th::RADIUS_BAR, tk.popover, Stroke::new(1.0_f32, tk.border));
         let mut iui = ui.new_child(egui::UiBuilder::new().max_rect(ir.shrink2(vec2(sp(1.5), 5.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         iui.spacing_mut().item_spacing.x = sp(0.5);
-        let sel = self.snap.apps.iter().find(|a| a.path == self.selected).cloned();
+        let sel = self.snap.apps.iter().find(|a| a.key == self.selected).cloned();
         if kit::button(&mut iui, Btn::Ghost, Some(Icon::Plus), "Regla").on_hover_text("Límites y horario de la app elegida").clicked() {
             self.dialog = Some(match &sel { Some(a) => Dialog::Rule(self.rule_for(a), self.rules.contains_key(&a.path)), None => Dialog::Pick(Pick::Rule, String::new()) });
         }
@@ -355,16 +367,17 @@ impl Grifo {
 
     fn info_panel(&mut self, ui: &mut Ui) {
         let tk = t();
-        let Some(a) = self.snap.apps.iter().find(|a| a.path == self.selected).cloned().or_else(|| self.snap.apps.first().cloned()) else {
+        let Some(a) = self.snap.apps.iter().find(|a| a.key == self.selected).cloned().or_else(|| self.snap.apps.first().cloned()) else {
             kit::empty_state(ui, Icon::Apps, "Elige una aplicación", "Sus reglas, su gráfica y sus conexiones aparecen aquí.", None);
             return;
         };
         ui.spacing_mut().item_spacing.x = sp(2.5);
         ui.horizontal(|ui| {
-            self.app_icon(ui, 40.0, &a.name, &a.path);
+            self.app_icon(ui, 40.0, &a.name, if a.icon_path.is_empty() { &a.path } else { &a.icon_path });
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 kit::semi(ui, &a.name, 17.0, tk.foreground);
+                if !a.detail.is_empty() { kit::label(ui, &a.detail, th::XS, tk.muted_fg); }
                 kit::label(ui, backend::short_path(if a.path.is_empty() { "Proceso del sistema" } else { &a.path }, 40), th::XXS + 0.5, tk.faint).on_hover_text(&a.path);
             });
         });
@@ -409,7 +422,7 @@ impl Grifo {
             });
         });
         // Conexiones
-        let conns: Vec<Conn> = self.app_conns(&a.path).filter(|c| backend::meaningful_remote(&c.remote) || c.proto == "UDP").take(10).cloned().collect();
+        let conns: Vec<Conn> = self.app_conns(&a.key).filter(|c| backend::meaningful_remote(&c.remote) || c.proto == "UDP").take(10).cloned().collect();
         kit::section(ui, &format!("Conexiones ({})", a.conns), |rows| {
             if conns.is_empty() { rows.note("Sin conexiones abiertas ahora."); }
             for c in &conns {

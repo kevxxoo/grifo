@@ -178,26 +178,63 @@ impl Grifo {
     pub fn today_bytes(&self, path: &str) -> u64 { self.today.apps.get(path).map(|a| a.rx + a.tx).unwrap_or(0) }
 }
 
+/// Logo real del programa, cacheado una vez por ruta. Cadena de métodos:
+/// PrivateExtractIcons (varios tamaños e índices), ExtractIconEx y el shell.
+/// Antes un solo intento fallaba en servicios y apps de tienda y salía el
+/// cuadrado genérico (wgservice, Telegram, expressvpn-service…).
 #[cfg(windows)]
 fn extract_icon_rgba(path: &str) -> Option<(usize, usize, Vec<u8>)> {
-    use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+    use windows_sys::Win32::UI::Shell::{ExtractIconExW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
     if path.is_empty() { return None; }
+    // Un icono válido tiene píxeles visibles y no es un solo color plano.
+    let valid = |o: &Option<(usize, usize, Vec<u8>)>| match o {
+        Some((w, h, px)) if *w >= 16 && *h >= 16 => {
+            let mut seen = std::collections::HashSet::new();
+            let mut visible = 0usize;
+            for c in px.chunks_exact(4) {
+                if c[3] > 16 { visible += 1; seen.insert((c[0] >> 4, c[1] >> 4, c[2] >> 4)); }
+            }
+            visible > 40 && seen.len() > 2
+        }
+        _ => false,
+    };
     unsafe {
         let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        // Primero el icono de 48 px del propio .exe (nítido en pantallas con escala); si no, el del shell.
-        let mut h: HICON = std::ptr::null_mut();
-        let mut id = 0u32;
-        let n = PrivateExtractIconsW(wide.as_ptr(), 0, 32, 32, &mut h, &mut id, 1, 0);
-        if n == 0 || n == u32::MAX || h.is_null() {
-            let mut sfi: SHFILEINFOW = std::mem::zeroed();
-            let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
-            if r == 0 || sfi.hIcon.is_null() { return None; }
-            h = sfi.hIcon;
+        // 1) Icono propio del .exe/.dll, 48 y 32 px, primeros índices.
+        for size in [48, 32] {
+            for index in 0..4i32 {
+                let mut h: HICON = std::ptr::null_mut();
+                let mut id = 0u32;
+                let n = PrivateExtractIconsW(wide.as_ptr(), index, size, size, &mut h, &mut id, 1, 0);
+                if n == 0 || n == u32::MAX || h.is_null() { continue; }
+                let out = hicon_rgba(h);
+                DestroyIcon(h);
+                if valid(&out) { return out; }
+            }
         }
-        let out = hicon_rgba(h);
-        DestroyIcon(h);
-        out
+        // 2) ExtractIconEx (grande y pequeño).
+        for large in [true, false] {
+            let (mut big, mut small): (HICON, HICON) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let n = ExtractIconExW(wide.as_ptr(), 0, &mut big, &mut small, 1);
+            let h = if large { big } else { small };
+            let other = if large { small } else { big };
+            if !other.is_null() { DestroyIcon(other); }
+            if n == 0 || n == u32::MAX || h.is_null() { continue; }
+            let out = hicon_rgba(h);
+            DestroyIcon(h);
+            if valid(&out) { return out; }
+        }
+        // 3) El icono que muestra el Explorador para ese archivo.
+        for flags in [SHGFI_ICON | SHGFI_LARGEICON, SHGFI_ICON | SHGFI_SMALLICON] {
+            let mut sfi: SHFILEINFOW = std::mem::zeroed();
+            let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, flags);
+            if r == 0 || sfi.hIcon.is_null() { continue; }
+            let out = hicon_rgba(sfi.hIcon);
+            DestroyIcon(sfi.hIcon);
+            if valid(&out) { return out; }
+        }
+        None
     }
 }
 #[cfg(windows)]
@@ -253,7 +290,8 @@ pub fn paint_icon(ui: &egui::Ui, rect: Rect, name: &str, tex: Option<&egui::Text
 /// dibujado con vectores como los iconos de Windows, nunca una letra.
 pub fn generic_app_icon(p: &egui::Painter, rect: Rect, name: &str) {
     let tk = t();
-    let sys = matches!(name.to_lowercase().as_str(), "sistema" | "system" | "svchost" | "idle" | "services" | "lsass" | "wininit" | "csrss");
+    let low = name.to_lowercase();
+    let sys = matches!(low.as_str(), "sistema" | "system" | "svchost" | "idle" | "services" | "lsass" | "wininit" | "csrss") || low.contains("windows") || low.contains("servicio");
     let base = if sys { Color32::from_rgb(100, 116, 139) } else { Color32::from_rgb(59, 130, 246) };
     let r = rect.shrink(rect.width() * 0.04);
     p.rect_filled(r, r.width() * 0.22, th::mix(base, Color32::BLACK, 0.15));
@@ -302,7 +340,7 @@ impl Grifo {
         // nueva (1 s visible); la interacción repinta por egui al momento.
         let seq = core().snap.seq;
         if seq != self.last_seq { self.last_seq = seq; self.sync(); }
-        if self.selected.is_empty() { if let Some(a) = self.snap.apps.first() { self.selected = a.path.clone(); } }
+        if self.selected.is_empty() { if let Some(a) = self.snap.apps.first() { self.selected = a.key.clone(); } }
         // Tema: claro / oscuro / sistema (se vuelve a leer cada 20 s)
         if self.last_sys_check.elapsed() > Duration::from_secs(20) { self.sys_light = system::system_light(); self.last_sys_check = Instant::now(); }
         let sys = ctx.system_theme().map(|t| t == egui::Theme::Light).or(self.sys_light).unwrap_or(false);
@@ -504,7 +542,7 @@ impl Grifo {
         x += 16.0 + sp(2.0);
         let crumbs: Vec<(String, bool)> = {
             let mut v = vec![("Este equipo".to_string(), false), (self.page.title().to_string(), true)];
-            if self.page == Page::Actividad { if let Some(a) = self.snap.apps.iter().find(|a| a.path == self.selected) { v.last_mut().unwrap().1 = false; v.push((a.name.clone(), true)); } }
+            if self.page == Page::Actividad { if let Some(a) = self.snap.apps.iter().find(|a| a.key == self.selected) { v.last_mut().unwrap().1 = false; v.push((a.name.clone(), true)); } }
             if self.page == Page::Ajustes { v.last_mut().unwrap().1 = false; v.push((settings_page::PAGES[self.settings_page.min(settings_page::PAGES.len() - 1)].0.to_string(), true)); }
             v
         };

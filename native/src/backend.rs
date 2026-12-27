@@ -10,12 +10,16 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.3";
+pub const VERSION: &str = "1.3.4";
 pub const UPDATE_REPO: &str = "kevxxoo/grifo";
 
 #[derive(Clone, Default, Debug)]
 pub struct AppRow {
     pub name: String, pub path: String, pub pid: i64,
+    pub key: String,    // identidad de fila (ruta; ruta#pid en svchost, que son muchos procesos)
+    pub tech: String,   // nombre técnico del proceso (svchost, wgservice…)
+    pub detail: String, // subtítulo: servicio(s) de Windows o nombre técnico
+    pub icon_path: String, // .exe/.dll del que sale el logo real
     pub dl: u64, pub ul: u64,                // B/s
     pub rx_bytes: u64, pub tx_bytes: u64,    // bytes del intervalo
     pub lan_rx: u64, pub lan_tx: u64,        // bytes del intervalo dentro de la red local
@@ -23,7 +27,7 @@ pub struct AppRow {
     pub score: u64, // tráfico reciente suavizado (orden estable tipo NetLimiter)
 }
 #[derive(Clone, Default, Debug)]
-pub struct Conn { pub app: String, pub path: String, pub pid: i64, pub proto: String, pub local: String, pub remote: String, pub state: String }
+pub struct Conn { pub app: String, pub path: String, pub key: String, pub pid: i64, pub proto: String, pub local: String, pub remote: String, pub state: String }
 #[derive(Clone, Default, Debug)]
 pub struct Snapshot {
     pub apps: Vec<AppRow>, pub conns: Vec<Conn>,
@@ -165,25 +169,190 @@ fn spawn_etw() { etw::spawn(); }
 fn spawn_etw() {}
 
 
+
+// ===== Nombres amigables =====
+// Kevin veía «svchost» y «wgservice» sin saber qué son. svchost es el
+// anfitrión de servicios de Windows: cada PID lleva uno o varios servicios
+// y se muestra el servicio. Para el resto manda el nombre de producto del
+// .exe (ProductName/FileDescription); el técnico queda de subtítulo.
+#[derive(Clone, Default, Debug)]
+pub struct ProcInfo {
+    pub name: String, pub tech: String, pub path: String,
+    pub detail: String, pub icon_path: String,
+}
+impl ProcInfo {
+    pub fn simple(tech: &str, path: &str) -> Self {
+        Self { name: tech.into(), tech: tech.into(), path: path.into(), detail: String::new(), icon_path: path.into() }
+    }
+    /// Identidad de fila: svchost son muchos procesos con la misma ruta y
+    /// cada uno gasta por su servicio, así que van separados por PID.
+    pub fn row_key(&self, pid: i64) -> String {
+        if self.tech.eq_ignore_ascii_case("svchost") { format!("{}#{pid}", self.path) }
+        else if self.path.is_empty() { self.name.clone() } else { self.path.clone() }
+    }
+}
+
+/// Nombre en español de los servicios de Windows que más red gastan.
+/// El resto usa el nombre visible que da Windows (ya localizado).
+pub fn service_es(service: &str) -> Option<&'static str> {
+    Some(match service.to_lowercase().as_str() {
+        "wuauserv" => "Windows Update",
+        "bits" => "BITS (descargas en segundo plano)",
+        "dosvc" => "Optimización de entrega",
+        "dnscache" => "Cliente DNS",
+        "dhcp" => "Cliente DHCP",
+        "nlasvc" => "Conocimiento de ubicación de red",
+        "netprofm" => "Lista de redes",
+        "wlanext" | "wlansvc" => "Wi-Fi (WLAN)",
+        "winhttpautoproxysvc" => "Proxy web WinHTTP",
+        "w32time" => "Hora de Windows",
+        "diagtrack" => "Telemetría de Windows",
+        "mapsbroker" => "Mapas descargados",
+        " usosvc" | "usosvc" => "Orquestador de actualizaciones",
+        "waasmedicsvc" => "Windows Update Medic",
+        "cryptsvc" => "Servicios de cifrado",
+        "lanmanserver" => "Servidor (archivos compartidos)",
+        "lanmanworkstation" => "Estación de trabajo (red)",
+        "spooler" => "Cola de impresión",
+        "wsearch" => "Búsqueda de Windows",
+        "sysmain" => "SysMain",
+        "trustedinstaller" => "Instalador de módulos de Windows",
+        "wersvc" | "wer" => "Informe de errores de Windows",
+        "iphlpsvc" => "Ayudante IP",
+        "bfe" => "Motor de filtrado base (firewall)",
+        "mpssvc" => "Firewall de Windows",
+        "sense" | "windefend" => "Seguridad de Windows (Defender)",
+        "wscsvc" => "Centro de seguridad",
+        "eventlog" => "Registro de eventos",
+        "schedule" => "Programador de tareas",
+        "profsvc" => "Perfil de usuario",
+        "themes" => "Temas",
+        "audiosrv" => "Audio de Windows",
+        "power" => "Energía",
+        "rpcss" => "Llamada a procedimiento remoto (RPC)",
+        "dcomlaunch" => "Lanzador de procesos DCOM",
+        "lsm" => "Administrador de sesiones locales",
+        "samss" => "Administrador de cuentas de seguridad",
+        "gpsvc" => "Directiva de grupo",
+        "usermanager" => "Administrador de usuarios",
+        "tokenbroker" => "Broker de tokens web",
+        "webclient" => "Cliente web (WebDAV)",
+        "stisvc" => "Adquisición de imágenes (escáner)",
+        "wiaserv" => "Adquisición de imágenes de Windows",
+        "cdpsvc" => "Plataforma de dispositivos conectados",
+        "cdpusersvc" => "Plataforma de dispositivos conectados",
+        "onesyncsvc" => "Sincronización de correo y contactos",
+        "pimindexmaintenancesvc" => "Datos de contacto",
+        "unistacksvcgroup" => "Sincronización de correo y contactos",
+        "pushnotification" | "wpnservice" => "Notificaciones push de Windows",
+        "wersvc2" => "Informe de errores de Windows",
+        "clip" | "clipsvc" => "Servicio de licencias de cliente",
+        "appidsvc" => "Identidad de aplicación",
+        "appinfo" => "Información de aplicación",
+        "seclogon" => "Inicio de sesión secundario",
+        "sens" => "Notificación de eventos del sistema",
+        "shellhwdetection" => "Detección de hardware del shell",
+        "wmi" | "winmgmt" => "Instrumental de administración (WMI)",
+        "trustedinstaller2" => "Instalador de módulos de Windows",
+        "backgroundtaskhost" => "Tareas en segundo plano",
+        _ => return None,
+    })
+}
+
+/// (nombre visible, detalle) para un svchost con sus servicios
+/// [(nombre interno, nombre visible de Windows)].
+pub fn svchost_name(services: &[(String, String)]) -> (String, String) {
+    if services.is_empty() {
+        return ("Servicios de Windows".into(), "svchost · servicio sin identificar".into());
+    }
+    let friendly: Vec<String> = services.iter().map(|(svc, disp)| {
+        service_es(svc).map(|e| e.to_string())
+            .unwrap_or_else(|| if disp.trim().is_empty() { svc.clone() } else { disp.trim().to_string() })
+    }).collect();
+    let name = if friendly.len() == 1 { friendly[0].clone() }
+        else { format!("{} +{} servicios", friendly[0], friendly.len() - 1) };
+    let internos: Vec<&str> = services.iter().map(|(svc, _)| svc.as_str()).collect();
+    (name, format!("svchost · {}", internos.join(", ")))
+}
+
+/// Nombre visible desde la información de versión del .exe. Solo se usa si
+/// aclara más que el nombre técnico (wgservice → ExpressVPN); descripciones
+/// genéricas de Windows («Host Process for Windows Services») no mandan.
+pub fn product_name(tech: &str, path: &str, product: &str, description: &str) -> (String, String) {
+    let low_path = path.to_lowercase();
+    let known: Option<&str> = match tech.to_lowercase().as_str() {
+        "wgservice" if low_path.contains("expressvpn") => Some("ExpressVPN (WireGuard)"),
+        "wgservice" => Some("WireGuard"),
+        "expressvpn-service" | "expressvpn-lightway-rs" | "expressvpn" => Some("ExpressVPN"),
+        "msmpeng" => Some("Seguridad de Windows (Defender)"),
+        "mpdefendercoreservice" => Some("Seguridad de Windows (Defender)"),
+        "searchindexer" | "searchhost" => Some("Búsqueda de Windows"),
+        "shellexperiencehost" => Some("Experiencia del shell de Windows"),
+        "startmenuexperiencehost" => Some("Menú Inicio"),
+        "textinputhost" => Some("Entrada de texto de Windows"),
+        "runtimebroker" => Some("Runtime Broker"),
+        "backgroundtaskhost" => Some("Tareas en segundo plano"),
+        "dllhost" => Some("COM Surrogate"),
+        "conhost" => Some("Consola de Windows"),
+        "ctfmon" => Some("Entrada de texto (CTF)"),
+        "fontdrvhost" => Some("Controlador de fuentes"),
+        "dwm" => Some("Administrador de ventanas (DWM)"),
+        "lsass" => Some("Seguridad local (LSASS)"),
+        "services" => Some("Servicios de Windows"),
+        "smss" => Some("Administrador de sesiones"),
+        "csrss" => Some("Subsistema cliente/servidor (CSRSS)"),
+        "wininit" => Some("Inicio de Windows"),
+        "winlogon" => Some("Inicio de sesión de Windows"),
+        "spoolsv" => Some("Cola de impresión"),
+        "unigram" | "telegram" => Some("Telegram"),
+        _ => None,
+    };
+    if let Some(n) = known {
+        return (n.into(), if n.eq_ignore_ascii_case(tech) { String::new() } else { tech.into() });
+    }
+    let clean = |v: &str| v.trim().trim_end_matches(".exe").trim().to_string();
+    let (prod, desc) = (clean(product), clean(description));
+    let generic = |v: &str| {
+        let l = v.to_lowercase();
+        v.is_empty() || l == tech.to_lowercase()
+            || l.contains("host process") || l.contains("windows host")
+            || l == "microsoft windows operating system" || l == "sistema operativo microsoft windows"
+    };
+    // ProductName manda; la descripción solo si es corta y no genérica
+    // («ExpressVPN WireGuard Service» sí, frases largas no).
+    let pick = if !prod.is_empty() && prod.eq_ignore_ascii_case(tech) && prod != tech { Some(prod) }
+        else if !generic(&prod) { Some(prod) }
+        else if !generic(&desc) && desc.chars().count() <= 42 { Some(desc) }
+        else { None };
+    match pick {
+        Some(n) if n != tech => { let d = if n.eq_ignore_ascii_case(tech) { String::new() } else { tech.into() }; (n, d) }
+        _ => (tech.into(), String::new()),
+    }
+}
+
 pub struct RawConn { pub proto: &'static str, pub local: String, pub remote: String, pub state: &'static str, pub pid: i64 }
 
-pub fn group_raw(procs: &HashMap<i64, (String, String)>, raw: Vec<RawConn>, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (Vec<AppRow>, Vec<Conn>) {
+pub fn group_raw(procs: &HashMap<i64, ProcInfo>, raw: Vec<RawConn>, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (Vec<AppRow>, Vec<Conn>) {
     let mut by: HashMap<String, AppRow> = HashMap::new();
     let mut out = Vec::with_capacity(raw.len());
-    let info = |pid: i64| procs.get(&pid).cloned().unwrap_or_else(|| ("Sistema".into(), String::new()));
+    let info = |pid: i64| procs.get(&pid).cloned().unwrap_or_else(|| ProcInfo::simple("Sistema", ""));
     for c in raw {
-        let (name, path) = info(c.pid);
-        let key = if path.is_empty() { name.clone() } else { path.clone() };
-        let e = by.entry(key).or_insert_with(|| AppRow { name: name.clone(), path: path.clone(), pid: c.pid, ..Default::default() });
+        let pr = info(c.pid);
+        let key = pr.row_key(c.pid);
+        let e = by.entry(key.clone()).or_insert_with(|| AppRow {
+            name: pr.name.clone(), path: pr.path.clone(), pid: c.pid, key: key.clone(),
+            tech: pr.tech.clone(), detail: pr.detail.clone(), icon_path: pr.icon_path.clone(), ..Default::default() });
         e.conns += 1;
         if c.state == "Established" { e.established += 1; }
         if meaningful_remote(&c.remote) && e.remotes.len() < 6 && !e.remotes.iter().any(|r| r == &c.remote) { e.remotes.push(c.remote.clone()); }
-        out.push(Conn { app: name, path, pid: c.pid, proto: c.proto.into(), local: c.local, remote: c.remote, state: c.state.into() });
+        out.push(Conn { app: pr.name, path: pr.path, key, pid: c.pid, proto: c.proto.into(), local: c.local, remote: c.remote, state: c.state.into() });
     }
     for (pid, b) in traffic {
-        let (name, path) = info(*pid as i64);
-        let key = if path.is_empty() { name.clone() } else { path.clone() };
-        let e = by.entry(key).or_insert_with(|| AppRow { name, path, pid: *pid as i64, ..Default::default() });
+        let pr = info(*pid as i64);
+        let key = pr.row_key(*pid as i64);
+        let e = by.entry(key.clone()).or_insert_with(|| AppRow {
+            name: pr.name, path: pr.path, pid: *pid as i64, key,
+            tech: pr.tech, detail: pr.detail, icon_path: pr.icon_path, ..Default::default() });
         e.rx_bytes += b[0]; e.tx_bytes += b[1]; e.lan_rx += b[2]; e.lan_tx += b[3];
         e.dl += (b[0] as f64 / dt) as u64;
         e.ul += (b[1] as f64 / dt) as u64;
@@ -196,11 +365,11 @@ pub fn group_raw(procs: &HashMap<i64, (String, String)>, raw: Vec<RawConn>, traf
 
 #[allow(dead_code)]
 pub fn group_apps(data: &Value, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (Vec<AppRow>, Vec<Conn>) {
-    let mut procs: HashMap<i64, (String, String)> = HashMap::new();
+    let mut procs: HashMap<i64, ProcInfo> = HashMap::new();
     if let Some(obj) = data["procs"].as_object() {
         for (pid, v) in obj {
             if let Ok(pid) = pid.parse::<i64>() {
-                procs.insert(pid, (v["name"].as_str().unwrap_or("Sistema").into(), v["path"].as_str().unwrap_or("").into()));
+                procs.insert(pid, ProcInfo::simple(v["name"].as_str().unwrap_or("Sistema"), v["path"].as_str().unwrap_or("")));
             }
         }
     }
@@ -229,11 +398,10 @@ static SCORE_EMA: std::sync::Mutex<Option<HashMap<String, f64>>> = std::sync::Mu
 pub fn ordenar_actividad(apps: &mut Vec<AppRow>) {
     if let Ok(mut g) = SCORE_EMA.lock() {
         let ema = g.get_or_insert_with(HashMap::new);
-        let vivas: std::collections::HashSet<String> = apps.iter()
-            .map(|a| if a.path.is_empty() { a.name.clone() } else { a.path.clone() }).collect();
+        let vivas: std::collections::HashSet<String> = apps.iter().map(|a| a.key.clone()).collect();
         ema.retain(|k, v| { *v *= 0.85; vivas.contains(k) || *v > 64.0 });
         for a in apps.iter_mut() {
-            let key = if a.path.is_empty() { a.name.clone() } else { a.path.clone() };
+            let key = a.key.clone();
             let ahora = (a.dl + a.ul) as f64;
             let e = ema.entry(key).or_insert(ahora);
             *e = *e * 0.65 + ahora * 0.35;
@@ -254,20 +422,26 @@ pub fn demo_snapshot(seq: u64) -> Snapshot {
         ("uTorrent", "C:\\Program Files\\uTorrent\\uTorrent.exe", 5898240, 3145728, 148),
         ("Spotify", "C:\\Users\\Kevin\\AppData\\Roaming\\Spotify\\Spotify.exe", 409600, 8192, 9),
         ("Code", "C:\\Users\\Kevin\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", 122880, 45056, 12),
-        ("svchost", "C:\\Windows\\System32\\svchost.exe", 28672, 16384, 31),
-        ("MsMpEng", "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe", 8192, 4096, 4),
+        ("Windows Update", "C:\\Windows\\System32\\svchost.exe", 28672, 16384, 31),
+        ("ExpressVPN (WireGuard)", "C:\\Program Files (x86)\\ExpressVPN\\services\\wgservice.exe", 354700, 8400, 1),
+        ("Seguridad de Windows (Defender)", "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe", 8192, 4096, 4),
         ("OneDrive", "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe", 0, 524288, 7),
         ("obs64", "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe", 0, 2097152, 3)];
     let mut apps: Vec<AppRow> = base.iter().enumerate().map(|(i, (n, p, dl, ul, c))| {
         let w = 0.8 + (((seq + i as u64 * 7) % 10) as f64) * 0.05;
         let (d, u) = ((*dl as f64 * w) as u64, (*ul as f64 * w) as u64);
-        let lan = if *n == "svchost" || *n == "Spotify" { 0.5 } else { 0.05 };
-        AppRow { name: n.to_string(), path: p.to_string(), pid: 1000 + i as i64, dl: d, ul: u, rx_bytes: d * 3 / 2, tx_bytes: u * 3 / 2,
+        let lan = if *n == "Windows Update" || *n == "Spotify" { 0.5 } else { 0.05 };
+        let tech = p.rsplit('\\').next().unwrap_or(p).trim_end_matches(".exe");
+        AppRow { name: n.to_string(), path: p.to_string(), pid: 1000 + i as i64,
+            key: if tech == "svchost" { format!("{p}#{}", 1000 + i) } else { p.to_string() },
+            tech: tech.to_string(),
+            detail: match tech { "svchost" => "svchost · wuauserv, BITS".into(), "wgservice" => "wgservice".into(), "MsMpEng" => "MsMpEng".into(), _ => String::new() },
+            icon_path: p.to_string(), dl: d, ul: u, rx_bytes: d * 3 / 2, tx_bytes: u * 3 / 2,
             lan_rx: (d as f64 * 1.5 * lan) as u64, lan_tx: (u as f64 * 1.5 * lan) as u64, conns: *c, established: c.saturating_sub(2),
             remotes: vec!["142.250.72.14:443".into(), "192.168.1.20:8009".into()], ..Default::default() }
     }).collect();
     ordenar_actividad(&mut apps);
-    let conns = apps.iter().flat_map(|a| a.remotes.iter().map(move |r| Conn { app: a.name.clone(), path: a.path.clone(), pid: a.pid, proto: "TCP".into(), local: "192.168.1.5:50123".into(), remote: r.clone(), state: "Established".into() })).collect();
+    let conns = apps.iter().flat_map(|a| a.remotes.iter().map(move |r| Conn { app: a.name.clone(), path: a.path.clone(), key: a.key.clone(), pid: a.pid, proto: "TCP".into(), local: "192.168.1.5:50123".into(), remote: r.clone(), state: "Established".into() })).collect();
     let (rx, tx): (u64, u64) = (apps.iter().map(|a| a.dl).sum(), apps.iter().map(|a| a.ul).sum());
     let lan = [apps.iter().map(|a| a.lan_rx).sum::<u64>(), apps.iter().map(|a| a.lan_tx).sum::<u64>()];
     Snapshot { rx_bps: rx, tx_bps: tx, lan_rx_bps: lan[0] * 2 / 3, lan_tx_bps: lan[1] * 2 / 3, interval_rx: rx * 3 / 2, interval_tx: tx * 3 / 2, interval_lan: lan,
@@ -351,7 +525,107 @@ mod native {
         }
         out
     }
-    pub fn proc_path(pid: i64) -> Option<(String, String)> {
+    fn wide(v: &str) -> Vec<u16> { v.encode_utf16().chain([0]).collect() }
+    unsafe fn wstr(ptr: *const u16) -> String {
+        if ptr.is_null() { return String::new(); }
+        let mut n = 0usize;
+        while *ptr.add(n) != 0 && n < 1024 { n += 1; }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, n))
+    }
+    /// ProductName/FileDescription de la información de versión del .exe.
+    /// Una sola vez por PID (caché en el hilo de medición): sin coste en reposo.
+    fn version_strings(path: &str) -> (String, String) {
+        use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+        unsafe {
+            let w = wide(path);
+            let mut handle = 0u32;
+            let size = GetFileVersionInfoSizeW(w.as_ptr(), &mut handle);
+            if size == 0 { return (String::new(), String::new()); }
+            let mut buf = vec![0u8; size as usize];
+            if GetFileVersionInfoW(w.as_ptr(), 0, size, buf.as_mut_ptr() as *mut _) == 0 {
+                return (String::new(), String::new());
+            }
+            // Idioma/página de códigos de la primera traducción; si no, inglés US.
+            let (mut lang, mut cp) = (0x0409u16, 1200u16);
+            let sub = wide("\\VarFileInfo\\Translation");
+            let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+            if VerQueryValueW(buf.as_ptr() as *const _, sub.as_ptr(), &mut ptr, &mut len) != 0 && len >= 4 && !ptr.is_null() {
+                let t = std::slice::from_raw_parts(ptr as *const u16, 2);
+                lang = t[0]; cp = t[1];
+            }
+            let get = |field: &str| -> String {
+                for (l, c) in [(lang, cp), (0x0409, 1200), (0x0c0a, 1200)] {
+                    let sub = wide(&format!("\\StringFileInfo\\{l:04x}{c:04x}\\{field}"));
+                    let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+                    if VerQueryValueW(buf.as_ptr() as *const _, sub.as_ptr(), &mut ptr, &mut len) != 0 && len > 1 && !ptr.is_null() {
+                        let v = wstr(ptr as *const u16);
+                        if !v.trim().is_empty() { return v; }
+                    }
+                }
+                String::new()
+            };
+            (get("ProductName"), get("FileDescription"))
+        }
+    }
+    /// Servicios por PID (para resolver cada svchost a su servicio real).
+    /// Se enumera una vez y se refresca solo si aparece un svchost nuevo.
+    pub fn services_by_pid() -> HashMap<i64, Vec<(String, String)>> {
+        use windows_sys::Win32::System::Services::*;
+        let mut out: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+        unsafe {
+            let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ENUMERATE_SERVICE);
+            if scm.is_null() { return out; }
+            let (mut needed, mut count, mut resume) = (0u32, 0u32, 0u32);
+            let _ = EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
+                std::ptr::null_mut(), 0, &mut needed, &mut count, &mut resume, std::ptr::null());
+            if needed > 0 {
+                let mut buf = vec![0u8; needed as usize + 4096];
+                resume = 0;
+                if EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_STATE_ALL,
+                    buf.as_mut_ptr(), buf.len() as u32, &mut needed, &mut count, &mut resume, std::ptr::null()) != 0 {
+                    let rows = std::slice::from_raw_parts(buf.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW, count as usize);
+                    for r in rows {
+                        let pid = r.ServiceStatusProcess.dwProcessId as i64;
+                        if pid > 0 {
+                            out.entry(pid).or_default().push((wstr(r.lpServiceName), wstr(r.lpDisplayName)));
+                        }
+                    }
+                }
+            }
+            CloseServiceHandle(scm);
+        }
+        out
+    }
+    /// Ruta del binario de un servicio (para su icono); vacío si no se puede.
+    fn service_binary(service: &str) -> String {
+        use windows_sys::Win32::System::Services::*;
+        unsafe {
+            let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+            if scm.is_null() { return String::new(); }
+            let name = wide(service);
+            let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_QUERY_CONFIG);
+            if svc.is_null() { CloseServiceHandle(scm); return String::new(); }
+            let mut needed = 0u32;
+            let _ = QueryServiceConfigW(svc, std::ptr::null_mut(), 0, &mut needed);
+            let mut out = String::new();
+            if needed > 0 {
+                let mut buf = vec![0u8; needed as usize + 1024];
+                if QueryServiceConfigW(svc, buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW, buf.len() as u32, &mut needed) != 0 {
+                    let cfg = &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW);
+                    out = wstr(cfg.lpBinaryPathName);
+                }
+            }
+            CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+            // «C:\Windows\system32\svchost.exe -k netsvcs -p» → solo la ruta.
+            let out = out.trim().trim_start_matches('"').to_string();
+            match out.to_lowercase().find(".exe") {
+                Some(i) => out[..i + 4].to_string(),
+                None => String::new(),
+            }
+        }
+    }
+    pub fn proc_info(pid: i64, services: &HashMap<i64, Vec<(String, String)>>) -> Option<ProcInfo> {
         if pid <= 0 { return None; }
         unsafe {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
@@ -362,8 +636,20 @@ mod native {
             CloseHandle(h);
             if ok == 0 || len == 0 { return None; }
             let path = String::from_utf16_lossy(&buf[..len as usize]);
-            let name = path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
-            Some((name, path))
+            let tech = path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+            if tech.eq_ignore_ascii_case("svchost") {
+                let svcs = services.get(&pid).cloned().unwrap_or_default();
+                let (name, detail) = svchost_name(&svcs);
+                // Icono: el del binario del servicio principal si es otro
+                // .exe; si no, el de svchost/Windows.
+                let icon_path = svcs.first().map(|(svc, _)| service_binary(svc))
+                    .filter(|b| !b.is_empty() && !b.to_lowercase().ends_with("svchost.exe"))
+                    .unwrap_or_else(|| path.clone());
+                return Some(ProcInfo { name, tech, path, detail, icon_path });
+            }
+            let (prod, desc) = version_strings(&path);
+            let (name, detail) = product_name(&tech, &path, &prod, &desc);
+            Some(ProcInfo { name, tech, path: path.clone(), detail, icon_path: path })
         }
     }
     pub fn adapter_totals() -> (u64, u64) {
@@ -397,7 +683,11 @@ pub fn spawn_snapshot_thread(sink: impl Fn(Snapshot) + Send + 'static) {
         let mut last_drain = Instant::now();
         let mut seq = 0u64;
         #[cfg(windows)]
-        let mut procs: HashMap<i64, (String, String)> = HashMap::new();
+        let mut procs: HashMap<i64, ProcInfo> = HashMap::new();
+        #[cfg(windows)]
+        let mut services: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+        #[cfg(windows)]
+        let mut services_at: Option<Instant> = None;
         #[cfg(windows)]
         let admin = native::is_admin();
         loop {
@@ -408,17 +698,22 @@ pub fn spawn_snapshot_thread(sink: impl Fn(Snapshot) + Send + 'static) {
                 let raw = native::conns();
                 // Ruta/nombre de cada proceso una sola vez por PID (caché);
                 // se poda cuando crece, sin recorrer todos los procesos.
-                let mut seen_pids: std::collections::HashSet<i64> = std::collections::HashSet::new();
-                for c in &raw {
-                    if seen_pids.insert(c.pid) && !procs.contains_key(&c.pid) {
-                        if let Some(v) = native::proc_path(c.pid) { procs.insert(c.pid, v); }
-                    }
-                }
                 let traffic = etw_drain();
-                for pid in traffic.keys() {
-                    let pid = *pid as i64;
-                    if !procs.contains_key(&pid) {
-                        if let Some(v) = native::proc_path(pid) { procs.insert(pid, v); }
+                let mut seen_pids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+                let mut nuevos: Vec<i64> = Vec::new();
+                for pid in raw.iter().map(|c| c.pid).chain(traffic.keys().map(|p| *p as i64)) {
+                    if seen_pids.insert(pid) && !procs.contains_key(&pid) { nuevos.push(pid); }
+                }
+                if !nuevos.is_empty() {
+                    // Servicios solo si hay un svchost nuevo sin resolver y
+                    // como mucho cada 10 s: enumerar no gasta en reposo.
+                    let stale = services_at.map(|t| t.elapsed() > Duration::from_secs(10)).unwrap_or(true);
+                    if stale {
+                        let fresh = native::services_by_pid();
+                        if !fresh.is_empty() { services = fresh; services_at = Some(Instant::now()); }
+                    }
+                    for pid in nuevos {
+                        if let Some(v) = native::proc_info(pid, &services) { procs.insert(pid, v); }
                     }
                 }
                 if procs.len() > 600 { procs.retain(|pid, _| seen_pids.contains(pid)); }

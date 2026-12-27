@@ -171,3 +171,26 @@ fn render() {
         render::shot(&mut app, &format!("{n}{}", if light { "-claro" } else { "" }), 1360.0, 860.0);
     }
 }
+
+#[test]
+fn nombres_amigables() {
+    // wgservice de ExpressVPN y genérico
+    let (n, d) = product_name("wgservice", r"C:\Program Files (x86)\ExpressVPN\services\wgservice.exe", "", "");
+    assert_eq!(n, "ExpressVPN (WireGuard)"); assert_eq!(d, "wgservice");
+    assert_eq!(product_name("wgservice", r"C:\WireGuard\wgservice.exe", "", "").0, "WireGuard");
+    // ProductName manda; descripción genérica no
+    assert_eq!(product_name("firefox", r"C:\Firefox\firefox.exe", "Firefox", "Firefox").0, "Firefox");
+    assert_eq!(product_name("algo", r"C:\algo.exe", "Microsoft Windows Operating System", "Host Process for Windows Services").0, "algo");
+    assert_eq!(product_name("Telegram", r"C:\Telegram.exe", "", "").0, "Telegram");
+    // svchost por servicio
+    let (n, d) = svchost_name(&[("wuauserv".into(), "Windows Update".into())]);
+    assert_eq!(n, "Windows Update"); assert_eq!(d, "svchost · wuauserv");
+    let (n, d) = svchost_name(&[("Dnscache".into(), "Cliente DNS".into()), ("Dhcp".into(), "Cliente DHCP".into()), ("NlaSvc".into(), "".into())]);
+    assert_eq!(n, "Cliente DNS +2 servicios"); assert!(d.contains("Dnscache, Dhcp, NlaSvc"));
+    assert_eq!(svchost_name(&[]).0, "Servicios de Windows");
+    // Cada svchost es su fila; el resto agrupa por ruta
+    let a = ProcInfo::simple("svchost", r"C:\Windows\System32\svchost.exe");
+    assert_ne!(a.row_key(100), a.row_key(200));
+    let b = ProcInfo::simple("chrome", r"C:\Chrome\chrome.exe");
+    assert_eq!(b.row_key(100), b.row_key(200));
+}
