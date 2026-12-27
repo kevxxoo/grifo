@@ -151,9 +151,9 @@ impl Grifo {
         let apps = self.visible_apps();
         let wide = width > 820.0;
         // Columnas de NetLimiter: velocidad, límites, bloqueo, prioridad, conexiones y totales.
-        let mut cols: Vec<(&str, f32)> = vec![("Aplicación", 0.0), ("Bajada", 92.0), ("Subida", 92.0), ("Lím. bajada", 84.0), ("Lím. subida", 84.0), ("Bloqueo", 54.0)];
+        let mut cols: Vec<(&str, f32)> = vec![("Aplicación", 0.0), ("Bajada", 100.0), ("Subida", 100.0), ("Lím. bajada", 78.0), ("Lím. subida", 78.0), ("Bloqueo", 48.0)];
         if wide { cols.push(("Prioridad", 78.0)); cols.push(("Descargado", 86.0)); cols.push(("Enviado", 80.0)); }
-        cols.push(("Conex.", 48.0));
+        cols.push(("Conex.", 42.0));
         let fixed: f32 = cols.iter().map(|c| c.1).sum();
         cols[0].1 = (width - fixed - 4.0).max(150.0);
         let widths: Vec<f32> = cols.iter().map(|c| c.1).collect();
