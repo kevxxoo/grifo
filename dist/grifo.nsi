@@ -1,4 +1,4 @@
-; Grifo — instalador con visual propia oscura tipo Glint (MUI2)
+﻿; Grifo — instalador con visual propia oscura tipo Glint (MUI2)
 Unicode True
 !ifndef VERSION
   !define VERSION "1.2.0"
@@ -20,6 +20,10 @@ SetCompressor /SOLID lzma
 InstProgressFlags smooth colored
 
 !include "MUI2.nsh"
+
+; Icono de Kevin en el instalador y desinstalador (MUI pisa el Icon simple si no se define MUI_ICON)
+!define MUI_ICON "..\assets\logo-grifo.ico"
+!define MUI_UNICON "..\assets\logo-grifo.ico"
 
 ; --- Visual oscura tipo Glint, acento azul agua ---
 !define MUI_BGCOLOR "141013"
