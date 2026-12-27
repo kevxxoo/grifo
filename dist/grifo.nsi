@@ -6,6 +6,8 @@ Unicode True
 Name "Grifo"
 OutFile "Grifo_${VERSION}_x64-setup.exe"
 InstallDir "$LOCALAPPDATA\Grifo"
+; Actualizacion encima de la anterior: misma carpeta e identificador
+InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "InstallLocation"
 RequestExecutionLevel user
 Icon "..\assets\logo-grifo.ico"
 UninstallIcon "..\assets\logo-grifo.ico"
@@ -54,8 +56,15 @@ Function GuiInit
   SendMessage $1 0x0409 0 0xE9A50E
 FunctionEnd
 
+Function .onInit
+  ; Cerrar Grifo en ejecucion para reemplazar el .exe en la misma carpeta
+  nsExec::ExecToLog 'taskkill /IM Grifo.exe /F'
+  Sleep 600
+FunctionEnd
+
 Section "Grifo" SecMain
   SetOutPath "$INSTDIR"
+  ; Los ajustes/reglas viven en %USERPROFILE%\.grifo y no se tocan al actualizar
   File "Grifo-portable.exe"
   Rename "$INSTDIR\Grifo-portable.exe" "$INSTDIR\Grifo.exe"
   CreateShortcut "$DESKTOP\Grifo.lnk" "$INSTDIR\Grifo.exe" "" "$INSTDIR\Grifo.exe" 0
@@ -63,6 +72,8 @@ Section "Grifo" SecMain
   CreateShortcut "$SMPROGRAMS\Grifo\Grifo.lnk" "$INSTDIR\Grifo.exe" "" "$INSTDIR\Grifo.exe" 0
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayName" "Grifo"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "Publisher" "Kevin Vazquez"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayIcon" "$INSTDIR\Grifo.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "UninstallString" "$INSTDIR\uninstall.exe"
