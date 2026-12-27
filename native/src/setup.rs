@@ -138,13 +138,13 @@ fn paso(tx: &Tx, p: f32, s: &str) { let _ = tx.send((p, s.to_string(), Ok(())));
 
 fn instalar(dir: PathBuf, tx: Tx) {
     let run = |tx: &Tx| -> Result<(), String> {
-        // Sin payload embebido, el instalador es el propio Grifo.exe
-        // renombrado a setup: se copia a sí mismo como Grifo.exe.
-        let propio;
-        let payload: &[u8] = if PAYLOAD.is_empty() {
-            propio = std::fs::read(std::env::current_exe().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            &propio
-        } else { PAYLOAD };
+        // El instalador lleva Grifo.exe embebido (GRIFO_PAYLOAD). Sin payload
+        // es un binario mal compilado: error claro, nunca instalarse a sí
+        // mismo como Grifo.exe (eso dejaba el instalador haciendo de app).
+        if PAYLOAD.is_empty() {
+            return Err("Este instalador no lleva Grifo embebido. Descarga el instalador oficial de nuevo.".to_string());
+        }
+        let payload: &[u8] = PAYLOAD;
         paso(tx, 0.08, "Cerrando Grifo si está abierto…");
         #[cfg(windows)]
         { run_quiet("taskkill", &["/IM", "Grifo.exe", "/F"]); }
@@ -502,10 +502,12 @@ impl eframe::App for Setup {
 }
 
 pub fn should_run() -> bool {
+    // El modo NO depende del nombre del archivo: el instalador es un binario
+    // aparte (grifo-setup) que siempre corre setup::run(), y el portable
+    // nunca entra en instalador aunque lo renombren a "setup". Aquí solo
+    // cuentan los argumentos explícitos.
     let args: Vec<String> = std::env::args().collect();
-    let name = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();
-    name.contains("setup") || name.contains("uninstall")
-        || args.iter().any(|a| matches!(a.as_str(), "--install" | "--uninstall") || a.starts_with("--preview=") || a.starts_with("--shot="))
+    args.iter().any(|a| matches!(a.as_str(), "--install" | "--uninstall") || a.starts_with("--preview=") || a.starts_with("--shot="))
 }
 
 pub fn run() -> eframe::Result {

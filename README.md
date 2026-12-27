@@ -7,10 +7,12 @@
 Control de ancho de banda por aplicación para Windows, gratis y de código
 abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 
-![Grifo 1.3.7, modo oscuro y claro](captura-ambos-modos.png)
+![Grifo, modo oscuro y claro](captura-ambos-modos.png)
 
 ## Qué hace
 - **Actividad** en vivo por aplicación (ETW), con límites, bloqueo y menú contextual.
+  Cabeceras clicables que ordenan por columna y columna **Prioridad** de acceso
+  directo entre Lím. subida y Bloqueo: un clic cambia Normal/Alta/Crítica/Baja.
 - **Filtros** guardados (nombre, ruta, IP remota, puerto o zona) y apps ocultas.
 - **Aplicaciones** conocidas con sus reglas, **Redes** (Internet / red local por separado).
 - **Reglas** con programador por horas y días; se reaplican al arrancar.
@@ -20,6 +22,7 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 - **Ajustes** reales en `~/.grifo/settings.json`: tema, acento, unidades, inicio con Windows,
   cerrar a la bandeja (icono con velocidad en vivo), comprobar actualizaciones.
 - **Paleta de comandos** (Ctrl+K) para saltar a secciones, apps y acciones.
+- **Ayuda y errores**: reportar un error o sugerir una mejora directo en GitHub.
 
 ## Límites reales (honestidad)
 - Subida por app: real, con QoS de Windows (pide administrador).

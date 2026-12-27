@@ -168,7 +168,9 @@ fn render() {
         if let Ok(sp) = std::env::var("GRIFO_SETTINGS_PAGE") { app.settings_page = sp.parse().unwrap_or(0); }
         if std::env::var("GRIFO_PALETTE").is_ok() { app.palette = Some(crate::PaletteState { query: "es".into(), sel: 0, opened: std::time::Instant::now() - std::time::Duration::from_secs(5) }); }
         if std::env::var("GRIFO_DIALOG").is_ok() { app.dialog = Some(crate::Dialog::Rule(Rule { app: "uTorrent".into(), path: "C:\\Program Files\\uTorrent\\uTorrent.exe".into(), ul_kbps: 512, sched_on: true, ..Default::default() }, true)); }
-        render::shot(&mut app, &format!("{n}{}", if light { "-claro" } else { "" }), 1360.0, 860.0);
+        let w: f32 = std::env::var("GRIFO_W").ok().and_then(|v| v.parse().ok()).unwrap_or(1360.0);
+        let h: f32 = std::env::var("GRIFO_H").ok().and_then(|v| v.parse().ok()).unwrap_or(860.0);
+        render::shot(&mut app, &format!("{n}{}", if light { "-claro" } else { "" }), w, h);
     }
 }
 
