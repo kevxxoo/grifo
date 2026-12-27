@@ -14,7 +14,7 @@ use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, hsla, px, rems, rgb, size, App, Bounds, Context, Div, FontWeight, Hsla, IntoElement,
-    Render, ScrollHandle, Window, WindowBounds, WindowOptions,
+    Render, ScrollHandle, Stateful, Window, WindowBounds, WindowOptions,
 };
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -120,7 +120,7 @@ impl GrifoView {
         self.update_text = "Comprobando…".into();
         std::thread::spawn(move || { let _ = tx.send(backend::check_update()); });
     }
-    fn nav_row(&self, p: &Pal, idx: usize, badge: Option<String>, cx: &mut Context<Self>) -> Div {
+    fn nav_row(&self, p: &Pal, idx: usize, badge: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = self.page == idx;
         h_flex().id(format!("nav-{idx}")).w_full().h(px(30.)).px(rems(0.625)).gap(rems(0.5))
             .rounded(px(6.)).cursor_pointer()
@@ -141,18 +141,18 @@ impl GrifoView {
             .child(div().id(id.to_string()).w(px(40.)).h(px(22.)).rounded_full().cursor_pointer()
                 .bg(if on { p.primary } else { p.muted })
                 .child(div().size(px(18.)).mt(px(2.)).rounded_full().bg(rgb(0xffffff))
-                    .when(on, |d| d.ml(px(20.)).into_any_element()).when(!on, |d| d.ml(px(2.)).into_any_element()))
+                    .ml(if on { px(20.) } else { px(2.) }))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     let mut c = core::core(); f(&mut c.settings);
                     let s = c.settings.clone(); c.update_settings(s); drop(c); cx.notify();
                 })))
     }
     fn btn(&self, p: &Pal, id: &str, label: &str, primary: bool,
-           f: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Div {
+           f: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
         div().id(id.to_string()).px(rems(0.875)).py(rems(0.4375)).rounded(px(6.)).cursor_pointer()
             .text_size(rems(0.875)).font_weight(FontWeight::SEMIBOLD)
             .bg(if primary { p.primary } else { p.muted })
-            .text_color(if primary { rgb(0xffffff) } else { p.fg })
+            .text_color(if primary { hsl(0.,0.,100.) } else { p.fg })
             .hover(|s| s.opacity(0.88))
             .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
             .child(label.to_string())
@@ -315,7 +315,7 @@ impl Render for GrifoView {
                                 let on = settings.blocker_mode == i;
                                 div().id(format!("bm-{i}")).px(rems(0.875)).py(rems(0.4375)).rounded(px(6.)).cursor_pointer()
                                     .bg(if on { p.primary } else { p.muted })
-                                    .text_color(if on { rgb(0xffffff) } else { p.fg }).child(*name)
+                                    .text_color(if on { hsl(0.,0.,100.) } else { p.fg }).child(*name)
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         let mut c = core::core(); c.settings.blocker_mode = i;
                                         let s = c.settings.clone(); c.update_settings(s); drop(c); cx.notify();
@@ -422,7 +422,7 @@ impl Render for GrifoView {
                             let on = settings.theme == i;
                             div().id(format!("th-{i}")).px(rems(0.875)).py(rems(0.4375)).rounded(px(6.)).cursor_pointer()
                                 .bg(if on { p.primary } else { p.muted })
-                                .text_color(if on { rgb(0xffffff) } else { p.fg }).child(*name)
+                                .text_color(if on { hsl(0.,0.,100.) } else { p.fg }).child(*name)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let mut c = core::core(); c.settings.theme = i;
                                     let s = c.settings.clone(); let accent = s.accent; c.update_settings(s); drop(c);
@@ -481,12 +481,12 @@ impl Render for GrifoView {
             .child(h_flex().flex_1().min_h_0().items_start()
                 .child(rail)
                 .child(div().id("body").flex_1().min_w_0().h_full().overflow_y_scrollbar()
-                    .track_scroll(&self.scroll).child(body)));
+                    .child(body)));
         if !notices.is_empty() {
             root = root.child(v_flex().absolute().bottom(rems(1.)).right(rems(1.)).gap(rems(0.5))
                 .children(notices.iter().map(|(t, warn)| {
                     card(&p).w(px(360.)).child(div().text_size(rems(0.8125))
-                        .text_color(if *warn { rgb(0xd97706) } else { p.fg }).child(t.clone()))
+                        .text_color(if *warn { hsl(32.,95.,44.) } else { p.fg }).child(t.clone()))
                 })));
         }
         root
@@ -519,7 +519,7 @@ impl GrifoView {
 fn main() {
     let tray = std::env::args().any(|a| a == "--tray");
     if !system::single_instance() { return; }
-    let _ = core::core();
+    drop(core::core());
     core::start(|| {});
     system::spawn_tray();
     let _ = tray;
