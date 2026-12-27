@@ -1,759 +1,616 @@
-//! Grifo — control de ancho de banda por aplicación para Windows, Rust nativo (egui/eframe, GPU).
-//! Interfaz con el lenguaje visual de Glint (MIT, github.com/shadijhade/glint): tokens en `theme`,
-//! controles en `kit`, iconos de línea en `icons`. Backend real en `backend` (PowerShell, ETW, QoS,
-//! firewall) y motor en `core` (estadísticas, cuotas, horarios, bloqueador; sigue en la bandeja).
+//! Grifo — control de ancho de banda por aplicación para Windows, Rust nativo sobre GPUI.
+//! Visual portado de Glint (MIT, github.com/shadijhade/glint): tokens en `glint`, controles en
+//! `ui`, paleta de comandos en `palette` y páginas en `pages` (ver NOTICE).
+//! Backend real en `backend` (PowerShell, ETW, QoS, firewall) y motor en `core`.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-#![cfg_attr(not(windows), allow(dead_code))]
+
 mod backend;
 mod core;
-mod icons;
-mod kit;
+mod glint;
+mod palette;
 mod pages;
-mod settings_page;
 mod store;
 mod system;
-mod theme;
+mod ui;
 #[cfg(test)]
 mod tests;
 
-use crate::backend::{AppRow, Snapshot};
-use crate::core::{core, Notice};
-use crate::icons::Icon;
-use crate::store::{DayStats, Filter, KnownApps, Quota, Quotas, Rule, Rules, Settings};
-use crate::theme::{self as th, alpha, sp, t};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Vec2};
-use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+pub use backend::VERSION;
+pub use palette::fuzzy;
 
-pub static CTX: OnceLock<egui::Context> = OnceLock::new();
-const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo-grifo.png");
-fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.to_rgba8();
-    let img = image::imageops::resize(&img, 128, 128, image::imageops::FilterType::Triangle);
-    let (w, h) = img.dimensions();
-    Some((w, h, img.into_raw()))
+use glint::Tokens;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex, Icon, TitleBar};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    div, px, rems, Bounds, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, Render,
+    Stateful, Subscription, Window, WindowBounds, WindowOptions,
+};
+use palette::CmdRun;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+pub const PAGES: [&str; 12] = [
+    "Actividad",
+    "Filtros",
+    "Aplicaciones",
+    "Redes",
+    "Reglas",
+    "Bloqueador",
+    "Prioridades",
+    "Cuotas",
+    "Estadísticas",
+    "Historial",
+    "Ajustes",
+    "Actualizaciones",
+];
+
+pub const PAGE_ICONS: [IconName; 12] = [
+    IconName::Activity,
+    IconName::ListFilter,
+    IconName::AppWindow,
+    IconName::Globe,
+    IconName::ScrollText,
+    IconName::ShieldBan,
+    IconName::ArrowUpDown,
+    IconName::Database,
+    IconName::ChartColumn,
+    IconName::Clock,
+    IconName::Settings,
+    IconName::RefreshCw,
+];
+
+/// Grupos del raíl: (título, páginas).
+const GROUPS: [(&str, &[usize]); 3] = [
+    ("Tráfico", &[0, 1, 2, 3]),
+    ("Control", &[4, 5, 6, 7]),
+    ("Registro", &[8, 9]),
+];
+
+pub const DONATE_ADDR: &str = "0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073";
+
+gpui_kit::actions!(grifo, [OpenPalette]);
+
+/// Despierta la interfaz tras un cambio hecho fuera de la ventana (la llama `system`).
+pub fn wake() {}
+
+pub struct GrifoView {
+    pub(crate) page: usize,
+    pub(crate) focus: FocusHandle,
+    pub(crate) palette: Option<palette::PaletteOpen>,
+    pub(crate) palette_input: Entity<InputState>,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) search_query: String,
+    pub(crate) act_filter: usize,
+    pub(crate) custom_filter: Option<usize>,
+    pub(crate) update_text: String,
+    pub(crate) update_url: Option<String>,
+    pub(crate) update_rx: Option<Receiver<(String, Option<String>)>>,
+    pub(crate) checked_once: bool,
+    pub(crate) dark: bool,
+    _subs: Vec<Subscription>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Page { Actividad, Filtros, Aplicaciones, Redes, Reglas, Bloqueador, Prioridades, Cuotas, Estadisticas, Historial, Ajustes, Actualizaciones }
-impl Page {
-    pub const ALL: [Page; 12] = [Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes, Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas, Page::Estadisticas, Page::Historial, Page::Ajustes, Page::Actualizaciones];
-    pub fn title(self) -> &'static str {
-        match self { Page::Actividad => "Actividad", Page::Filtros => "Filtros", Page::Aplicaciones => "Aplicaciones", Page::Redes => "Redes", Page::Reglas => "Reglas",
-            Page::Bloqueador => "Bloqueador", Page::Prioridades => "Prioridades", Page::Cuotas => "Cuotas", Page::Estadisticas => "Estadísticas", Page::Historial => "Historial",
-            Page::Ajustes => "Ajustes", Page::Actualizaciones => "Actualizaciones" }
-    }
-    pub fn about(self) -> &'static str {
-        match self {
-            Page::Actividad => "Velocidad en vivo de cada aplicación, con sus límites y bloqueos",
-            Page::Filtros => "Vistas guardadas por nombre, ruta, IP, puerto o zona",
-            Page::Aplicaciones => "Todas las aplicaciones que Grifo ha visto, con sus reglas",
-            Page::Redes => "Tráfico de Internet y de la red local por separado",
-            Page::Reglas => "Límite, bloqueo y prioridad por aplicación, con horario",
-            Page::Bloqueador => "Qué pasa cuando una aplicación nueva quiere conectarse",
-            Page::Prioridades => "Marcas DSCP para que el tráfico importante pase primero",
-            Page::Cuotas => "Al llegar a un consumo, limitar, bloquear o avisar",
-            Page::Estadisticas => "Consumo por hora, por día y por aplicación",
-            Page::Historial => "Conexiones nuevas de cada día y qué se permitió o bloqueó",
-            Page::Ajustes => "Aspecto, arranque, bandeja, servicio y datos",
-            Page::Actualizaciones => "Versión instalada y novedades",
+impl GrifoView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (theme, accent) = {
+            let c = core::core();
+            (c.settings.theme, c.settings.accent)
+        };
+        let dark = resolve_dark(theme);
+        glint::apply(dark, accent, cx);
+
+        let (palette_input, mut subs) = Self::new_palette_input(window, cx);
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Buscar aplicación por nombre o ruta…"));
+        subs.push(cx.subscribe_in(&search_input, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.search_query = this.search_input.read(cx).value().to_string();
+                cx.notify();
+            }
+        }));
+
+        // Repinta una vez por segundo para refrescar velocidades y estado en vivo.
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(1000)).await;
+            if weak.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        })
+        .detach();
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+
+        Self {
+            page: 0,
+            focus,
+            palette: None,
+            palette_input,
+            search_input,
+            search_query: String::new(),
+            act_filter: 0,
+            custom_filter: None,
+            update_text: "Sin comprobar todavía.".into(),
+            update_url: None,
+            update_rx: None,
+            checked_once: false,
+            dark,
+            _subs: subs,
         }
     }
-    pub fn icon(self) -> Icon {
-        match self { Page::Actividad => Icon::Activity, Page::Filtros => Icon::Filter, Page::Aplicaciones => Icon::Apps, Page::Redes => Icon::Globe, Page::Reglas => Icon::List,
-            Page::Bloqueador => Icon::Ban, Page::Prioridades => Icon::Bars, Page::Cuotas => Icon::Gauge, Page::Estadisticas => Icon::Chart, Page::Historial => Icon::Clock,
-            Page::Ajustes => Icon::Gear, Page::Actualizaciones => Icon::Download }
-    }
-    pub fn shortcut(self) -> &'static str {
-        match self { Page::Actividad => "Ctrl+1", Page::Filtros => "Ctrl+2", Page::Aplicaciones => "Ctrl+3", Page::Redes => "Ctrl+4", Page::Reglas => "Ctrl+5", Page::Bloqueador => "Ctrl+6",
-            Page::Prioridades => "Ctrl+7", Page::Cuotas => "Ctrl+8", Page::Estadisticas => "Ctrl+9", Page::Ajustes => "Ctrl+,", _ => "" }
-    }
-}
 
-#[derive(Clone, PartialEq)]
-pub enum Pick { Rule, Quota, Priority(String) }
-#[derive(Clone)]
-pub enum Dialog { Rule(Rule, bool), Quota(Quota, bool), Filter(Filter, Option<usize>), Pick(Pick, String), Confirm(String, String, ConfirmAct), Ask(String, String) }
-#[derive(Clone, PartialEq)]
-pub enum ConfirmAct { DeleteRule(String), DeleteQuota(String), ClearStats }
-
-pub struct PaletteState { pub query: String, pub sel: usize, pub opened: Instant }
-
-pub struct Grifo {
-    pub page: Page, pub back: Vec<Page>, pub fwd: Vec<Page>, pub page_since: Instant,
-    pub settings: Settings, pub snap: Snapshot, pub rules: Rules, pub quotas: Quotas, pub known: KnownApps, pub today: DayStats,
-    pub ring: Vec<(u64, u64)>, pub app_ring: Vec<(u64, u64)>, pub notices: Vec<Notice>, pub pending: Vec<(String, String)>,
-    pub selected: String, pub filter: usize, pub search: String,
-    pub dialog: Option<Dialog>, pub palette: Option<PaletteState>,
-    pub settings_page: usize, pub settings_search: String,
-    pub stats_period: usize, pub stats_cache: Option<(usize, Instant, Vec<DayStats>)>,
-    pub hist_day: i64, pub hist_zone: usize, pub hist_search: String, pub hist_cache: Option<(String, Instant, Vec<store::HistEntry>)>,
-    pub apps_search: String,
-    pub update_text: String, pub update_url: Option<String>, pub update_rx: Option<Receiver<(String, Option<String>)>>,
-    pub icons: HashMap<String, Option<egui::TextureHandle>>, pub logo: Option<egui::TextureHandle>,
-    pub started: Instant, pub autostart_real: Option<bool>, pub sys_light: Option<bool>, pub last_sys_check: Instant,
-    pub fonts_ready: bool, pub demo_seen: bool, pub snoozed: Vec<String>, pub expanded: std::collections::HashSet<String>,
-}
-
-impl Grifo {
-    pub fn new() -> Self {
-        let settings = core().settings.clone();
-        Self { page: Page::Actividad, back: Vec::new(), fwd: Vec::new(), page_since: Instant::now(),
-            settings, snap: Snapshot::default(), rules: Rules::new(), quotas: Quotas::new(), known: KnownApps::new(), today: DayStats::default(),
-            ring: Vec::new(), app_ring: Vec::new(), notices: Vec::new(), pending: Vec::new(),
-            selected: String::new(), filter: 0, search: String::new(), dialog: None, palette: None,
-            settings_page: 0, settings_search: String::new(), stats_period: 0, stats_cache: None,
-            hist_day: 0, hist_zone: 0, hist_search: String::new(), hist_cache: None, apps_search: String::new(),
-            update_text: "Sin comprobar todavía.".into(), update_url: None, update_rx: None,
-            icons: HashMap::new(), logo: None, started: Instant::now(), autostart_real: None, sys_light: system::system_light(),
-            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, snoozed: Vec::new(), expanded: Default::default() }
-    }
-    pub fn go(&mut self, p: Page) {
-        if p == self.page { return; }
-        self.back.push(self.page);
-        if self.back.len() > 50 { self.back.remove(0); }
-        self.fwd.clear();
-        self.page = p;
-        self.page_since = Instant::now();
-        if p == Page::Actualizaciones { self.settings_page = settings_page::UPDATES; }
-        if p == Page::Ajustes && self.settings_page == settings_page::UPDATES { self.settings_page = 0; }
-    }
-    fn go_back(&mut self) { if let Some(p) = self.back.pop() { self.fwd.push(self.page); self.page = p; self.page_since = Instant::now(); } }
-    fn go_fwd(&mut self) { if let Some(p) = self.fwd.pop() { self.back.push(self.page); self.page = p; self.page_since = Instant::now(); } }
-    pub fn start_update_check(&mut self) {
-        let (tx, rx) = std::sync::mpsc::channel();
+    pub(crate) fn start_update_check(&mut self) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
         self.update_rx = Some(rx);
         self.update_text = "Comprobando…".into();
-        std::thread::spawn(move || { let _ = tx.send(backend::check_update()); });
+        std::thread::spawn(move || {
+            let _ = tx.send(backend::check_update());
+        });
     }
-    /// Copia el estado del motor para pintar este fotograma.
-    fn sync(&mut self) {
-        let c = core();
-        self.settings = c.settings.clone();
-        self.snap = c.snap.clone();
-        self.rules = c.rules.clone();
-        self.quotas = c.quotas.clone();
-        self.known = c.known.clone();
-        self.today = c.today.clone();
-        self.ring = c.ring.iter().copied().collect();
-        self.app_ring = c.app_ring.get(&self.selected).map(|r| r.iter().copied().collect()).unwrap_or_default();
-        self.notices = c.notices.iter().filter(|n| n.at.elapsed() < Duration::from_secs(7)).cloned().collect();
-        self.pending = c.pending.clone();
-    }
-    pub fn rule_for(&self, a: &AppRow) -> Rule {
-        self.rules.get(&a.path).cloned().unwrap_or_else(|| Rule { app: a.name.clone(), path: a.path.clone(), ..Default::default() })
-    }
-    pub fn rule_for_path(&self, path: &str, name: &str) -> Rule {
-        self.rules.get(path).cloned().unwrap_or_else(|| Rule { app: name.to_string(), path: path.to_string(), ..Default::default() })
-    }
-    pub fn save_rule(&mut self, r: Rule) {
-        if r.path.is_empty() { core().notify("Esta app no tiene ruta de ejecutable: no se le pueden poner reglas.", true); return; }
-        let mut c = core();
-        if r.is_empty() && !r.sched_on { c.remove_rule(&r.path); } else { c.set_rule(r); }
-    }
-    pub fn toggle_block(&mut self, a: &AppRow) {
-        let mut r = self.rule_for(a);
-        r.blocked = !r.blocked;
-        let allow = !r.blocked;
-        self.save_rule(r);
-        // Si el bloqueador la tenía denegada o pendiente, permitirla también ahí
-        if allow && self.known.get(&a.path).map(|k| k.decision != 0).unwrap_or(false) { core().decide(&a.path, true); }
-    }
-    pub fn hide(&mut self, path: &str, hide: bool) {
-        let mut s = self.settings.clone();
-        s.hidden.retain(|p| p != path);
-        if hide { s.hidden.push(path.to_string()); }
-        core().update_settings(s);
-    }
-    pub fn units(&self) -> usize { self.settings.units }
-    pub fn today_bytes(&self, path: &str) -> u64 { self.today.apps.get(path).map(|a| a.rx + a.tx).unwrap_or(0) }
-}
 
-#[cfg(windows)]
-fn extract_icon_rgba(path: &str) -> Option<(usize, usize, Vec<u8>)> {
-    use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
-    if path.is_empty() { return None; }
-    unsafe {
-        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        // Primero el icono de 48 px del propio .exe (nítido en pantallas con escala); si no, el del shell.
-        let mut h: HICON = std::ptr::null_mut();
-        let mut id = 0u32;
-        let n = PrivateExtractIconsW(wide.as_ptr(), 0, 48, 48, &mut h, &mut id, 1, 0);
-        if n == 0 || n == u32::MAX || h.is_null() {
-            let mut sfi: SHFILEINFOW = std::mem::zeroed();
-            let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
-            if r == 0 || sfi.hIcon.is_null() { return None; }
-            h = sfi.hIcon;
+    /// Recalcula si toca tema claro u oscuro y vuelve a aplicar los tokens de Glint.
+    pub(crate) fn refresh_theme(&mut self, cx: &mut Context<Self>) {
+        let (theme, accent) = {
+            let c = core::core();
+            (c.settings.theme, c.settings.accent)
+        };
+        self.dark = resolve_dark(theme);
+        glint::apply(self.dark, accent, cx);
+    }
+
+    /// Ejecuta un comando de la paleta o de un botón.
+    pub(crate) fn run_cmd(&mut self, run: CmdRun, _window: &mut Window, cx: &mut Context<Self>) {
+        match run {
+            CmdRun::Page(i) => self.page = i.min(PAGES.len() - 1),
+            CmdRun::ToggleLimiter => toggle_engine(|s| s.limiter_on = !s.limiter_on),
+            CmdRun::ToggleBlocker => toggle_engine(|s| s.blocker_on = !s.blocker_on),
+            CmdRun::TogglePrio => toggle_engine(|s| s.prio_on = !s.prio_on),
+            CmdRun::ToggleTheme => {
+                let next = if self.dark { 0 } else { 1 };
+                toggle_engine(move |s| s.theme = next);
+                self.refresh_theme(cx);
+            }
+            CmdRun::Accent(i) => {
+                toggle_engine(move |s| s.accent = i);
+                self.refresh_theme(cx);
+            }
+            CmdRun::CheckUpdate => {
+                self.page = 11;
+                self.start_update_check();
+            }
+            CmdRun::Donate => self.page = 10,
+            CmdRun::OpenData => system::open_folder(&store::data_dir()),
         }
-        let out = hicon_rgba(h);
-        DestroyIcon(h);
-        out
+        cx.notify();
     }
-}
-#[cfg(windows)]
-unsafe fn hicon_rgba(h: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<(usize, usize, Vec<u8>)> {
-    use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
-    let mut info: ICONINFO = std::mem::zeroed();
-    if GetIconInfo(h, &mut info) == 0 { return None; }
-    let free = |info: &ICONINFO| { if !info.hbmColor.is_null() { DeleteObject(info.hbmColor as _); } if !info.hbmMask.is_null() { DeleteObject(info.hbmMask as _); } };
-    if info.hbmColor.is_null() { free(&info); return None; }
-    let mut bmp: BITMAP = std::mem::zeroed();
-    GetObjectW(info.hbmColor as _, std::mem::size_of::<BITMAP>() as i32, &mut bmp as *mut _ as _);
-    let (w, hh) = (bmp.bmWidth.max(1) as usize, bmp.bmHeight.max(1) as usize);
-    let dc = CreateCompatibleDC(std::ptr::null_mut());
-    let mut bi: BITMAPINFO = std::mem::zeroed();
-    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bi.bmiHeader.biWidth = w as i32;
-    bi.bmiHeader.biHeight = -(hh as i32);
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    let mut pixels = vec![0u8; w * hh * 4];
-    let got = GetDIBits(dc, info.hbmColor, 0, hh as u32, pixels.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
-    // Iconos antiguos sin alfa: la máscara dice qué píxeles son transparentes.
-    let any_alpha = pixels.iter().skip(3).step_by(4).any(|a| *a != 0);
-    let mut mask = vec![0u8; w * hh * 4];
-    let have_mask = !any_alpha && !info.hbmMask.is_null() && GetDIBits(dc, info.hbmMask, 0, hh as u32, mask.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) != 0;
-    DeleteDC(dc);
-    free(&info);
-    if got == 0 { return None; }
-    for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
-        px.swap(0, 2);
-        if !any_alpha { px[3] = if have_mask && mask[i * 4] != 0 { 0 } else { 255 }; }
-    }
-    Some((w, hh, pixels))
-}
-#[cfg(not(windows))]
-fn extract_icon_rgba(_path: &str) -> Option<(usize, usize, Vec<u8>)> { None }
 
-pub fn color_for(n: &str) -> Color32 {
-    const C: [(u8, u8, u8); 8] = [(14, 165, 233), (139, 92, 246), (6, 182, 212), (245, 158, 11), (16, 185, 129), (96, 165, 250), (251, 146, 60), (232, 121, 249)];
-    let c = C[n.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % 8];
-    Color32::from_rgb(c.0, c.1, c.2)
-}
-pub fn paint_icon(ui: &egui::Ui, rect: Rect, name: &str, tex: Option<&egui::TextureHandle>) {
-    if let Some(tex) = tex {
-        ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    } else {
-        generic_app_icon(ui.painter(), rect, name);
+    fn nav_row(
+        &self,
+        t: &Tokens,
+        idx: usize,
+        badge: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.page == idx;
+        h_flex()
+            .id(("nav", idx))
+            .w_full()
+            .h(px(32.))
+            .px(rems(0.5))
+            .gap(rems(0.625))
+            .flex_none()
+            .rounded(px(glint::RADIUS))
+            .cursor_pointer()
+            .when(active, move |d| d.bg(t.current))
+            .hover(move |s| s.bg(t.accent))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.page = idx;
+                cx.notify();
+            }))
+            .child(ui::icon(
+                PAGE_ICONS[idx],
+                16.,
+                if active { t.foreground } else { t.muted_foreground },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(rems(glint::SM))
+                    .text_color(if active { t.foreground } else { t.muted_foreground })
+                    .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .child(PAGES[idx]),
+            )
+            .when_some(badge, |d, b| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(rems(glint::XXS))
+                        .text_color(if active { t.foreground } else { t.muted_foreground })
+                        .child(b),
+                )
+            })
     }
-}
-/// Icono genérico cuando el .exe no da el suyo: ventana de aplicación (o engranaje para procesos del sistema),
-/// dibujado con vectores como los iconos de Windows, nunca una letra.
-pub fn generic_app_icon(p: &egui::Painter, rect: Rect, name: &str) {
-    let tk = t();
-    let sys = matches!(name.to_lowercase().as_str(), "sistema" | "system" | "svchost" | "idle" | "services" | "lsass" | "wininit" | "csrss");
-    let base = if sys { Color32::from_rgb(100, 116, 139) } else { Color32::from_rgb(59, 130, 246) };
-    let r = rect.shrink(rect.width() * 0.04);
-    p.rect_filled(r, r.width() * 0.22, th::mix(base, Color32::BLACK, 0.15));
-    p.rect_filled(Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + r.height() * 0.5)), egui::Rounding { nw: r.width() * 0.22, ne: r.width() * 0.22, sw: 0.0, se: 0.0 }, alpha(Color32::WHITE, 0.10));
-    let inner = Rect::from_center_size(r.center(), r.size() * 0.62);
-    icons::paint(p, inner, if sys { Icon::Gear } else { Icon::AppWindow }, Color32::WHITE);
-    let _ = tk;
-}
-#[allow(dead_code)]
-pub fn initials(n: &str) -> String { n.chars().filter(|c| c.is_alphanumeric()).take(1).collect::<String>().to_uppercase() }
 
-impl Grifo {
-    pub fn app_texture(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
-        if let Some(t) = self.icons.get(path) { return t.clone(); }
-        let tex = extract_icon_rgba(path).map(|(w, h, rgba)| ctx.load_texture(format!("icon-{path}"), egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::LINEAR));
-        self.icons.insert(path.to_string(), tex.clone());
-        tex
-    }
-    /// Icono de la app (del .exe) o un mosaico con su inicial.
-    pub fn paint_app_icon(&mut self, ui: &egui::Ui, rect: Rect, name: &str, path: &str) {
-        if let Some(tex) = self.app_texture(ui.ctx(), path) {
-            ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    fn rail(&self, t: &Tokens, cx: &mut Context<Self>) -> Div {
+        let (lim, blk, pri, filters_n, rules_n, pending_n, quotas_n, hidden_n, known_n, app_n, snack_demo, etw_ok, rx, tx, units) = {
+            let c = core::core();
+            (
+                c.settings.limiter_on,
+                c.settings.blocker_on,
+                c.settings.prio_on,
+                c.settings.filters.len(),
+                c.rules.len(),
+                c.pending.len(),
+                c.quotas.len(),
+                c.settings.hidden.len(),
+                c.known.len(),
+                c.snap.apps.len(),
+                c.snap.demo,
+                c.snap.etw_ok,
+                c.snap.rx_bps,
+                c.snap.tx_bps,
+                c.settings.units,
+            )
+        };
+        let badges: [Option<String>; 12] = [
+            (app_n > 0).then(|| app_n.to_string()),
+            (filters_n > 0).then(|| filters_n.to_string()),
+            (known_n > 0).then(|| known_n.to_string()),
+            None,
+            (rules_n > 0).then(|| rules_n.to_string()),
+            (pending_n > 0).then(|| pending_n.to_string()),
+            None,
+            (quotas_n > 0).then(|| quotas_n.to_string()),
+            None,
+            None,
+            None,
+            self.update_url.as_ref().map(|_| "1".to_string()),
+        ];
+        let estado = if snack_demo {
+            "Modo demostración"
+        } else if etw_ok {
+            "Red real de Windows"
         } else {
-            generic_app_icon(ui.painter(), rect, name);
-        }
-    }
-    pub fn textures(&mut self, ctx: &egui::Context, paths: impl Iterator<Item = String>) -> HashMap<String, Option<egui::TextureHandle>> {
-        paths.map(|p| { let t = self.app_texture(ctx, &p); (p, t) }).collect()
-    }
-    pub fn app_icon(&mut self, ui: &mut egui::Ui, size: f32, name: &str, path: &str) {
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-        self.paint_app_icon(ui, r, name, path);
-    }
-
-    // =================== Fotograma ===================
-    pub fn frame(&mut self, ctx: &egui::Context) {
-        // Las fuentes nuevas valen desde el fotograma siguiente: el primero no pinta nada.
-        if !self.fonts_ready { th::install_fonts(ctx); self.fonts_ready = true; ctx.request_repaint(); return; }
-        if self.logo.is_none() {
-            if let Some((w, h, rgba)) = decode_logo() {
-                self.logo = Some(ctx.load_texture("grifo-logo", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
-            }
-        }
-        self.sync();
-        if self.selected.is_empty() { if let Some(a) = self.snap.apps.first() { self.selected = a.path.clone(); } }
-        // Tema: claro / oscuro / sistema (se vuelve a leer cada 20 s)
-        if self.last_sys_check.elapsed() > Duration::from_secs(20) { self.sys_light = system::system_light(); self.last_sys_check = Instant::now(); }
-        let sys = ctx.system_theme().map(|t| t == egui::Theme::Light).or(self.sys_light).unwrap_or(false);
-        th::set_light(match self.settings.theme { 0 => true, 1 => false, _ => sys });
-        th::set_accent(self.settings.accent);
-        th::set_motion(self.settings.motion);
-        th::set_compact(self.settings.compact);
-        th::apply_style(ctx);
-        // Actualizaciones
-        if let Some(rx) = &self.update_rx { if let Ok((t, u)) = rx.try_recv() { self.update_text = t; self.update_url = u; self.update_rx = None; } }
-        if self.settings.check_updates && self.update_rx.is_none() && self.update_text == "Sin comprobar todavía." && self.started.elapsed() > Duration::from_millis(1500) { self.start_update_check(); }
-        if self.autostart_real.is_none() && self.started.elapsed() > Duration::from_millis(800) {
-            let real = system::autostart_enabled();
-            self.autostart_real = Some(real);
-            if real != self.settings.autostart && cfg!(windows) { let mut s = self.settings.clone(); s.autostart = real; core().update_settings(s); }
-        }
-        // Bandeja
-        if core::SHOW_REQ.swap(false, Ordering::Relaxed) { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true)); ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
-        if ctx.input(|i| i.viewport().close_requested()) && self.settings.close_to_tray && cfg!(windows) && !core::EXIT_REQ.load(Ordering::Relaxed) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            core().save_runtime();
-        }
-        self.shortcuts(ctx);
-        if self.dialog.is_none() { if let Some((p, n)) = self.pending.iter().find(|(p, _)| !self.snoozed.contains(p)).cloned() { self.dialog = Some(Dialog::Ask(p, n)); } }
-        ctx.request_repaint_after(Duration::from_millis(500));
-
-        self.rail(ctx);
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(t().chrome)).show(ctx, |ui| {
-            self.header(ui);
-            let sheet = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().top() + th::HEADER_H), ui.max_rect().max);
-            let tk = t();
-            let rounding = egui::Rounding { nw: th::RADIUS_SHEET, ne: 0.0, sw: 0.0, se: 0.0 };
-            ui.painter().rect(sheet, rounding, tk.background, Stroke::new(1.0_f32, tk.border));
-            let inner = sheet.shrink2(vec2(sp(6.0), sp(4.0)));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-            child.set_clip_rect(sheet.shrink(1.0));
-            let k = th::glide((self.page_since.elapsed().as_secs_f32() / th::base().max(0.001)).min(1.0));
-            if k < 1.0 { child.set_opacity(0.35 + 0.65 * k); child.add_space((1.0 - k) * 6.0); ctx.request_repaint(); }
-            self.page_ui(&mut child);
-        });
-        self.toasts(ctx);
-        self.dialogs(ctx);
-        self.palette_ui(ctx);
-    }
-
-    fn shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers};
-        let (ck, alt_l, alt_r, comma, esc) = ctx.input_mut(|i| (
-            i.consume_key(Modifiers::COMMAND, Key::K) || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P),
-            i.consume_key(Modifiers::ALT, Key::ArrowLeft), i.consume_key(Modifiers::ALT, Key::ArrowRight),
-            i.consume_key(Modifiers::COMMAND, Key::Comma), i.key_pressed(Key::Escape)));
-        if ck { self.palette = if self.palette.is_some() { None } else { Some(PaletteState { query: String::new(), sel: 0, opened: Instant::now() }) }; }
-        if alt_l { self.go_back(); }
-        if alt_r { self.go_fwd(); }
-        if comma { self.go(Page::Ajustes); }
-        if esc && self.palette.is_some() { self.palette = None; }
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-        for (i, k) in keys.iter().enumerate() {
-            if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *k)) { self.go(Page::ALL[i]); }
-        }
-    }
-
-    // =================== Barra lateral (sidebar de Glint) ===================
-    fn rail(&mut self, ctx: &egui::Context) {
-        let tk = t();
-        egui::SidePanel::left("rail").exact_width(th::SIDEBAR_W).resizable(false).show_separator_line(false)
-            .frame(egui::Frame::none().fill(tk.chrome).inner_margin(egui::Margin { left: sp(2.5), right: sp(2.5), top: sp(3.0), bottom: sp(3.0) }))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                // Logo y nombre; la franja también arrastra la ventana
-                let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
-                if resp.drag_started_by(egui::PointerButton::Primary) { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
-                let logo_r = Rect::from_min_size(pos2(head.left() + sp(1.5), head.center().y - 12.0), Vec2::splat(24.0));
-                if let Some(l) = &self.logo { ui.painter().image(l.id(), logo_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
-                ui.painter().text(pos2(logo_r.right() + sp(2.5), head.center().y - 7.0), Align2::LEFT_CENTER, "Grifo", th::semi(th::SM), tk.foreground);
-                ui.painter().text(pos2(logo_r.right() + sp(2.5), head.center().y + 8.0), Align2::LEFT_CENTER, "Control de tráfico", th::font(th::XXS), tk.muted_fg);
-                ui.add_space(sp(2.0));
-                let groups: [(&str, &[Page]); 3] = [("Tráfico", &[Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes]),
-                    ("Control", &[Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas]), ("Registro", &[Page::Estadisticas, Page::Historial])];
-                for (g, pages) in groups {
-                    ui.add_space(sp(2.5));
-                    ui.horizontal(|ui| { ui.add_space(sp(2.0)); kit::label(ui, g, th::XS, tk.muted_fg); });
-                    ui.add_space(sp(1.0));
-                    for p in pages { let badge = self.badge(*p); self.nav_row(ui, *p, &badge); }
-                }
-                // Abajo: medidor en vivo, Ajustes y Actualizaciones (como "Settings" al pie de la barra de Glint)
-                let bottom_h = 112.0 + sp(2.0) + th::NAV_ROW * 2.0 + 4.0;
-                let room = ui.available_height() - bottom_h;
-                if room > 0.0 { ui.add_space(room); }
-                self.rail_meter(ui);
-                ui.add_space(sp(2.0));
-                self.nav_row(ui, Page::Ajustes, "");
-                let badge = if self.update_url.is_some() { "1".to_string() } else { String::new() };
-                self.nav_row(ui, Page::Actualizaciones, &badge);
-            });
-    }
-    fn badge(&self, p: Page) -> String {
-        let n = match p {
-            Page::Actividad => self.snap.apps.len(),
-            Page::Reglas => self.rules.len(),
-            Page::Filtros => self.settings.filters.len(),
-            Page::Cuotas => self.quotas.len(),
-            Page::Bloqueador => self.pending.len(),
-            _ => 0,
+            "Sin medición por app"
         };
-        if n == 0 { String::new() } else { n.to_string() }
-    }
-    fn nav_row(&mut self, ui: &mut egui::Ui, p: Page, badge: &str) {
-        let tk = t();
-        let sel = self.page == p || (p == Page::Ajustes && self.page == Page::Ajustes);
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), th::NAV_ROW), Sense::click());
-        let base = if sel { tk.current } else { Color32::TRANSPARENT };
-        kit::hover_fill(ui, &resp, resp.id, th::RADIUS, base);
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + sp(2.0) + 8.0, rect.center().y), Vec2::splat(16.0)), p.icon(), if sel { tk.primary } else { tk.muted_fg });
-        ui.painter().text(pos2(rect.left() + sp(2.0) + 16.0 + sp(2.5), rect.center().y), Align2::LEFT_CENTER, p.title(), if sel { th::semi(th::SM) } else { th::font(th::SM) }, tk.foreground);
-        if !badge.is_empty() {
-            let warn = p == Page::Bloqueador || p == Page::Actualizaciones;
-            if warn {
-                let g = ui.painter().layout_no_wrap(badge.to_string(), th::font(th::XXS), tk.primary_fg);
-                let br = Rect::from_center_size(pos2(rect.right() - sp(2.0) - g.size().x / 2.0 - 3.0, rect.center().y), vec2(g.size().x + sp(3.0), 16.0));
-                ui.painter().rect_filled(br, th::PILL, tk.primary);
-                ui.painter().galley(br.center() - g.size() / 2.0, g, tk.primary_fg);
-            } else {
-                ui.painter().text(pos2(rect.right() - sp(2.0), rect.center().y), Align2::RIGHT_CENTER, badge, th::font(th::XS), tk.faint);
+
+        let mut rail = v_flex()
+            .w(px(232.))
+            .h_full()
+            .flex_none()
+            .bg(t.chrome)
+            .px(rems(0.5))
+            .pb(rems(0.5))
+            .gap(px(1.))
+            .child(
+                h_flex()
+                    .gap(rems(0.625))
+                    .px(rems(0.5))
+                    .pt(rems(0.625))
+                    .pb(rems(0.5))
+                    .child(
+                        h_flex()
+                            .size(px(28.))
+                            .flex_none()
+                            .justify_center()
+                            .rounded(px(7.))
+                            .bg(t.primary)
+                            .child(Icon::new(IconName::Gauge).size(px(17.)).text_color(t.primary_foreground)),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(rems(glint::MD))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(t.foreground)
+                                    .child("Grifo"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(rems(glint::XS))
+                                    .text_color(t.muted_foreground)
+                                    .child("Control de tráfico"),
+                            ),
+                    ),
+            );
+
+        for (group, idxs) in GROUPS {
+            rail = rail.child(
+                div()
+                    .px(rems(0.625))
+                    .pt(rems(0.625))
+                    .pb(rems(0.25))
+                    .text_size(rems(glint::XXS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.muted_foreground)
+                    .child(group.to_uppercase()),
+            );
+            for &i in idxs {
+                rail = rail.child(self.nav_row(t, i, badges[i].clone(), cx));
             }
         }
-        let resp = if p.shortcut().is_empty() { resp } else { resp.on_hover_text(format!("{}  ·  {}", p.title(), p.shortcut())) };
-        if resp.clicked() { self.go(p); }
-    }
-    fn rail_meter(&mut self, ui: &mut egui::Ui) {
-        let tk = t();
-        let w = ui.available_width();
-        egui::Frame::none().fill(if tk.dark { alpha(Color32::WHITE, 0.03) } else { alpha(Color32::WHITE, 0.6) }).rounding(th::r(th::RADIUS_LG))
-            .stroke(Stroke::new(1.0_f32, tk.border)).inner_margin(egui::Margin::same(sp(3.0))).show(ui, |ui| {
-                ui.set_width(w - sp(6.0));
-                ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = sp(1.0);
-                ui.horizontal(|ui| {
-                    icons::icon(ui, Icon::Down, 13.0, tk.dl);
-                    kit::label(ui, backend::fmt_speed(self.snap.rx_bps, self.units()), th::XS, tk.foreground);
-                    ui.add_space(sp(1.0));
-                    icons::icon(ui, Icon::Up, 13.0, tk.ul);
-                    kit::label(ui, backend::fmt_speed(self.snap.tx_bps, self.units()), th::XS, tk.foreground);
-                });
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-                let data: Vec<(u64, u64)> = self.ring.iter().rev().take(80).rev().copied().collect();
-                if data.len() > 1 {
-                    let max = data.iter().map(|d| d.0.max(d.1)).max().unwrap_or(1).max(1024) as f32 * 1.1;
-                    for (i, c) in [(0, tk.dl), (1, tk.ul)] {
-                        let pts: Vec<egui::Pos2> = data.iter().enumerate().map(|(k, d)| pos2(r.left() + k as f32 / (data.len() - 1) as f32 * r.width(), r.bottom() - (if i == 0 { d.0 } else { d.1 }) as f32 / max * r.height())).collect();
-                        ui.painter().add(egui::Shape::line(pts, Stroke::new(1.3_f32, alpha(c, 0.9))));
-                    }
-                }
-                let (txt, col) = if self.snap.demo { ("Modo demostración", tk.warning) } else if !self.snap.etw_ok { ("Sin medición por app", tk.warning) } else { ("Red real de Windows", tk.muted_fg) };
-                ui.horizontal(|ui| {
-                    let (d, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                    ui.painter().circle_filled(d.center(), 3.5, if col == tk.muted_fg { tk.success } else { col });
-                    kit::label(ui, txt, th::XXS + 0.5, tk.muted_fg);
-                });
-                });
+
+        // Pie del raíl: estado en vivo, Ajustes y Actualizaciones.
+        rail = rail
+            .child(div().flex_1())
+            .child(
+                v_flex()
+                    .mx(rems(0.25))
+                    .mb(rems(0.375))
+                    .px(rems(0.625))
+                    .py(rems(0.5))
+                    .gap(rems(0.125))
+                    .rounded(px(glint::RADIUS_LG))
+                    .bg(t.glass)
+                    .border_1()
+                    .border_color(t.stroke)
+                    .child(
+                        h_flex()
+                            .gap(rems(0.375))
+                            .child(
+                                div()
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(if snack_demo { t.warning } else if etw_ok { t.success } else { t.muted_foreground }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(rems(glint::XXS))
+                                    .text_color(t.muted_foreground)
+                                    .truncate()
+                                    .child(estado),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(glint::XS))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.foreground)
+                            .child(format!(
+                                "↓ {}   ↑ {}",
+                                backend::fmt_speed(rx, units),
+                                backend::fmt_speed(tx, units)
+                            )),
+                    ),
+            )
+            .child(self.nav_row(t, 10, None, cx))
+            .child(self.nav_row(t, 11, badges[11].clone(), cx))
+            .when(hidden_n > 0, |d| {
+                d.child(
+                    div()
+                        .px(rems(0.625))
+                        .pt(rems(0.25))
+                        .text_size(rems(glint::XXS))
+                        .text_color(t.muted_foreground)
+                        .child(format!("{hidden_n} apps ocultas")),
+                )
             });
+        let _ = (lim, blk, pri);
+        rail
     }
 
-    // =================== Cabecera (barra de dirección de Glint) ===================
-    fn header(&mut self, ui: &mut egui::Ui) {
-        let tk = t();
-        let ctx = ui.ctx().clone();
-        let bar = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), th::HEADER_H));
-        let drag = ui.interact(bar, ui.id().with("titlebar"), Sense::click_and_drag());
-        if drag.drag_started_by(egui::PointerButton::Primary) { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
-        if drag.double_clicked() { let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false)); ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!m)); }
-        let mut hui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(0.0, 8.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let ui = &mut hui;
-        ui.spacing_mut().item_spacing.x = sp(1.0);
-        ui.add_space(sp(1.0));
-        ui.add_enabled_ui(!self.back.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowLeft, "Atrás (Alt+Izquierda)").clicked() { self.go_back(); } });
-        ui.add_enabled_ui(!self.fwd.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowRight, "Adelante (Alt+Derecha)").clicked() { self.go_fwd(); } });
-        ui.add_space(sp(1.0));
-        // Ventana: botones de Windows a la derecha (46 × 32)
-        let caption_w = 34.0 * 3.0 + sp(1.5);
-        let avail = ui.available_width() - caption_w - sp(2.0);
-        let search_w = 250.0f32.min(avail * 0.35);
-        let addr_w = avail - search_w - sp(2.0) - 34.0;
-        // Barra de dirección
-        let (ar, aresp) = ui.allocate_exact_size(vec2(addr_w, 32.0), Sense::click());
-        ui.painter().rect(ar, th::RADIUS_FIELD, tk.field, Stroke::new(1.0_f32, if aresp.hovered() { tk.input } else { tk.border }));
-        let mut x = ar.left() + sp(2.5);
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, ar.center().y), Vec2::splat(15.0)), Icon::Monitor, tk.muted_fg);
-        x += 16.0 + sp(2.0);
-        let crumbs: Vec<(String, bool)> = {
-            let mut v = vec![("Este equipo".to_string(), false), (self.page.title().to_string(), true)];
-            if self.page == Page::Actividad { if let Some(a) = self.snap.apps.iter().find(|a| a.path == self.selected) { v.last_mut().unwrap().1 = false; v.push((a.name.clone(), true)); } }
-            if self.page == Page::Ajustes { v.last_mut().unwrap().1 = false; v.push((settings_page::PAGES[self.settings_page.min(settings_page::PAGES.len() - 1)].0.to_string(), true)); }
-            v
+    fn title_bar(&self, t: &Tokens, cx: &mut Context<Self>) -> TitleBar {
+        TitleBar::new()
+            .h(px(40.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(rems(0.75))
+                    .gap(rems(0.5))
+                    .child(
+                        div()
+                            .text_size(rems(glint::SM))
+                            .text_color(t.muted_foreground)
+                            .child("Grifo"),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(glint::SM))
+                            .text_color(t.muted_foreground.opacity(0.6))
+                            .child("›"),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(glint::SM))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.foreground)
+                            .child(PAGES[self.page]),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        h_flex()
+                            .id("open-palette")
+                            .h(px(28.))
+                            .w(px(280.))
+                            .flex_none()
+                            .px(rems(0.625))
+                            .gap(rems(0.5))
+                            .rounded(px(glint::RADIUS))
+                            .bg(t.glass)
+                            .border_1()
+                            .border_color(t.stroke)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(t.accent))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
+                            .child(ui::icon(IconName::Search, 14., t.muted_foreground))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(rems(glint::XS))
+                                    .text_color(t.muted_foreground)
+                                    .child("Buscar o ejecutar…"),
+                            )
+                            .child(ui::kbd(t, "Ctrl K")),
+                    )
+                    .child(div().w(px(8.)).flex_none()),
+            )
+    }
+
+    fn notices(&self, t: &Tokens) -> Option<Div> {
+        let notices: Vec<(String, bool)> = {
+            let c = core::core();
+            c.notices
+                .iter()
+                .rev()
+                .take(3)
+                .map(|n| (n.text.clone(), n.warn))
+                .collect()
         };
-        for (i, (c, last)) in crumbs.iter().enumerate() {
-            if i > 0 {
-                icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 6.0, ar.center().y), Vec2::splat(12.0)), Icon::ChevronRight, tk.faint);
-                x += 12.0 + sp(2.0);
-            }
-            let g = ui.painter().layout_no_wrap(c.clone(), if *last { th::semi(th::SM) } else { th::font(th::SM) }, if *last { tk.foreground } else { tk.muted_fg });
-            let cr = Rect::from_min_size(pos2(x - 4.0, ar.top() + 4.0), vec2(g.size().x + 8.0, ar.height() - 8.0));
-            let cresp = ui.interact(cr, ui.id().with(("crumb", i)), Sense::click());
-            if cresp.hovered() && !*last { ui.painter().rect_filled(cr, th::RADIUS_SM, tk.hover); }
-            if cresp.clicked() && i == 0 { self.go(Page::Actividad); }
-            if cresp.clicked() && i == 1 && !*last { let p = self.page; self.page_since = Instant::now(); if p == Page::Actividad { self.selected.clear(); } }
-            let gw = g.size().x;
-            ui.painter().galley(pos2(x, ar.center().y - g.size().y / 2.0), g, tk.foreground);
-            x += gw + sp(2.0);
+        if notices.is_empty() {
+            return None;
         }
-        if aresp.clicked() { self.palette = Some(PaletteState { query: String::new(), sel: 0, opened: Instant::now() }); }
-        ui.add_space(sp(1.0));
-        let hint = match self.page { Page::Aplicaciones => "Buscar aplicación", Page::Historial => "Buscar en el historial", _ => "Buscar aplicación o conexión" };
-        let target = match self.page { Page::Aplicaciones => &mut self.apps_search, Page::Historial => &mut self.hist_search, _ => &mut self.search };
-        let r = kit::field(ui, target, hint, search_w, Some(Icon::Search));
-        if r.changed() && !matches!(self.page, Page::Aplicaciones | Page::Historial | Page::Actividad) { self.go(Page::Actividad); }
-        if kit::icon_button(ui, Icon::Command, "Paleta de comandos (Ctrl+K)").clicked() { self.palette = Some(PaletteState { query: String::new(), sel: 0, opened: Instant::now() }); }
-        // Botones de ventana como los de Glint (title_bar.rs con WindowDots): puntos de 13 px en huecos de 34 px;
-        // al pasar el ratón por el grupo, los tres muestran su signo (×, −, □) en negro al 65 %.
-        let close_tip = if self.settings.close_to_tray { "Cerrar a la bandeja" } else { "Cerrar" };
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(sp(1.5));
-            let group = Rect::from_min_max(pos2(ui.max_rect().right() - sp(1.5) - 34.0 * 3.0, bar.top()), pos2(ui.max_rect().right(), bar.bottom()));
-            let group_hover = ui.rect_contains_pointer(group);
-            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            for kind in [2u8, 1, 0] {
-                let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-                let own = match kind { 0 => Color32::from_rgb(0xfe, 0xbc, 0x2e), 1 => Color32::from_rgb(0x28, 0xc8, 0x40), _ => Color32::from_rgb(0xff, 0x5f, 0x57) };
-                let col = if focused || group_hover { own } else { alpha(tk.foreground, 0.22) };
-                let c = r.center();
-                ui.painter().circle_filled(c, 6.5, col);
-                if resp.is_pointer_button_down_on() { ui.painter().circle_filled(c, 6.5, alpha(Color32::BLACK, 0.15)); }
-                if group_hover {
-                    let st = Stroke::new(1.2_f32, alpha(Color32::BLACK, 0.65));
-                    match kind {
-                        0 => { ui.painter().line_segment([pos2(c.x - 3.2, c.y), pos2(c.x + 3.2, c.y)], st); }
-                        1 => {
-                            if maximized {
-                                ui.painter().rect_stroke(Rect::from_center_size(c + vec2(-0.8, 0.8), Vec2::splat(4.4)), 0.6, st);
-                                ui.painter().line_segment([pos2(c.x - 1.0, c.y - 3.0), pos2(c.x + 3.0, c.y - 3.0)], st);
-                                ui.painter().line_segment([pos2(c.x + 3.0, c.y - 3.0), pos2(c.x + 3.0, c.y + 1.0)], st);
-                            } else { ui.painter().rect_stroke(Rect::from_center_size(c, Vec2::splat(5.6)), 0.8, st); }
-                        }
-                        _ => {
-                            ui.painter().line_segment([pos2(c.x - 3.0, c.y - 3.0), pos2(c.x + 3.0, c.y + 3.0)], st);
-                            ui.painter().line_segment([pos2(c.x + 3.0, c.y - 3.0), pos2(c.x - 3.0, c.y + 3.0)], st);
-                        }
-                    }
-                }
-                let tip = ["Minimizar", if maximized { "Restaurar" } else { "Maximizar" }, close_tip][kind as usize];
-                if resp.on_hover_text(tip).clicked() {
-                    match kind {
-                        0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                        1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
-                        _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    }
-                }
-            }
-        });
-    }
-
-    // =================== Avisos flotantes ===================
-    fn toasts(&mut self, ctx: &egui::Context) {
-        let tk = t();
-        let list: Vec<Notice> = self.notices.iter().rev().take(3).cloned().collect();
-        if list.is_empty() { return; }
-        let screen = ctx.screen_rect();
-        let mut y = screen.bottom() - sp(16.0);
-        for (i, n) in list.iter().enumerate() {
-            let age = n.at.elapsed().as_secs_f32();
-            let k = th::enter((age / th::base().max(0.001)).min(1.0)) * (1.0 - ((age - 6.2) / 0.6).clamp(0.0, 1.0));
-            let w = 360.0;
-            let area = egui::Area::new(egui::Id::new(("toast", i))).order(egui::Order::Tooltip).fixed_pos(pos2(screen.right() - w - sp(5.0), y - 60.0)).interactable(false);
-            let out = area.show(ctx, |ui| {
-                ui.set_opacity(k);
-                let idx = ui.painter().add(egui::Shape::Noop);
-                let r = egui::Frame::none().fill(tk.popover).rounding(th::r(th::RADIUS_FLOAT)).stroke(Stroke::new(1.0_f32, tk.border)).inner_margin(egui::Margin::same(sp(3.0))).show(ui, |ui| {
-                    ui.set_width(w - sp(6.0));
-                    ui.horizontal(|ui| {
-                        icons::icon(ui, if n.warn { Icon::Warning } else { Icon::Info }, 16.0, if n.warn { tk.warning } else { tk.primary });
-                        ui.add(egui::Label::new(egui::RichText::new(&n.text).size(th::XS + 0.5).color(tk.foreground)).wrap());
-                    });
-                });
-                let shapes: Vec<egui::Shape> = th::floating().iter().map(|s| egui::Shape::Rect(s.as_shape(r.response.rect, egui::Rounding::same(th::RADIUS_FLOAT)))).collect();
-                ui.painter().set(idx, egui::Shape::Vec(shapes));
-                r.response.rect.height()
-            });
-            y -= out.inner + sp(2.0);
-            if k > 0.0 && k < 1.0 { ctx.request_repaint(); }
+        let mut col = v_flex().gap(rems(0.5));
+        for (text, warn) in notices {
+            col = col.child(
+                h_flex()
+                    .w(px(360.))
+                    .gap(rems(0.625))
+                    .px(rems(0.75))
+                    .py(rems(0.625))
+                    .rounded(px(glint::RADIUS_LG))
+                    .bg(t.popover)
+                    .border_1()
+                    .border_color(t.stroke)
+                    .shadow(glint::floating(t.dark))
+                    .child(ui::icon(
+                        if warn { IconName::TriangleAlert } else { IconName::Info },
+                        16.,
+                        if warn { t.warning } else { t.primary },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(rems(glint::XS))
+                            .text_color(t.popover_foreground)
+                            .child(text),
+                    ),
+            );
         }
-    }
-
-    fn page_ui(&mut self, ui: &mut egui::Ui) {
-        match self.page {
-            Page::Actividad => self.page_actividad(ui),
-            Page::Filtros => self.page_filtros(ui),
-            Page::Aplicaciones => self.page_aplicaciones(ui),
-            Page::Redes => self.page_redes(ui),
-            Page::Reglas => self.page_reglas(ui),
-            Page::Bloqueador => self.page_bloqueador(ui),
-            Page::Prioridades => self.page_prioridades(ui),
-            Page::Cuotas => self.page_cuotas(ui),
-            Page::Estadisticas => self.page_estadisticas(ui),
-            Page::Historial => self.page_historial(ui),
-            Page::Ajustes | Page::Actualizaciones => self.page_ajustes(ui),
-        }
-    }
-
-    // =================== Paleta de comandos (Ctrl+K) ===================
-    fn palette_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut st) = self.palette.take() else { return };
-        let tk = t();
-        #[derive(Clone)]
-        enum Act { Page(Page), App(String), Theme(usize), Toggle(u8), Update, Folder, NewRule, NewQuota, Settings(usize) }
-        let mut items: Vec<(Icon, String, String, Act)> = Vec::new();
-        for p in Page::ALL { items.push((p.icon(), format!("Ir a {}", p.title()), p.shortcut().to_string(), Act::Page(p))); }
-        for (i, (name, ..)) in settings_page::PAGES.iter().enumerate() { items.push((Icon::Gear, format!("Ajustes › {name}"), String::new(), Act::Settings(i))); }
-        let mut seen = std::collections::HashSet::new();
-        for a in &self.snap.apps { if seen.insert(a.path.clone()) { items.push((Icon::Apps, a.name.clone(), backend::short_path(&a.path, 46), Act::App(a.path.clone()))); } }
-        for r in self.rules.values() { if seen.insert(r.path.clone()) { items.push((Icon::List, r.app.clone(), "regla guardada".into(), Act::App(r.path.clone()))); } }
-        items.push((Icon::Sun, "Tema claro".into(), String::new(), Act::Theme(0)));
-        items.push((Icon::Moon, "Tema oscuro".into(), String::new(), Act::Theme(1)));
-        items.push((Icon::Monitor, "Tema del sistema".into(), String::new(), Act::Theme(2)));
-        items.push((Icon::Pause, if self.settings.limiter_on { "Pausar el limitador".into() } else { "Activar el limitador".into() }, String::new(), Act::Toggle(0)));
-        items.push((Icon::Ban, if self.settings.blocker_on { "Pausar el bloqueador".into() } else { "Activar el bloqueador".into() }, String::new(), Act::Toggle(1)));
-        items.push((Icon::Bars, if self.settings.prio_on { "Pausar las prioridades".into() } else { "Activar las prioridades".into() }, String::new(), Act::Toggle(2)));
-        items.push((Icon::Plus, "Nueva regla…".into(), String::new(), Act::NewRule));
-        items.push((Icon::Gauge, "Nueva cuota…".into(), String::new(), Act::NewQuota));
-        items.push((Icon::Refresh, "Buscar actualizaciones".into(), String::new(), Act::Update));
-        items.push((Icon::Folder, "Abrir la carpeta de datos de Grifo".into(), String::new(), Act::Folder));
-        let q = st.query.to_lowercase();
-        let mut found: Vec<(i32, Vec<usize>, (Icon, String, String, Act))> = items.into_iter().filter_map(|it| fuzzy(&q, &it.1).map(|(s, m)| (s, m, it))).collect();
-        found.sort_by(|a, b| b.0.cmp(&a.0));
-        found.truncate(40);
-        let (up, down, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
-        if down { st.sel = (st.sel + 1).min(found.len().saturating_sub(1)); }
-        if up { st.sel = st.sel.saturating_sub(1); }
-        st.sel = st.sel.min(found.len().saturating_sub(1));
-        let mut chosen: Option<Act> = if enter { found.get(st.sel).map(|f| f.2 .3.clone()) } else { None };
-        let mut close = false;
-        let screen = ctx.screen_rect();
-        let k = th::enter((st.opened.elapsed().as_secs_f32() / th::base().max(0.001)).min(1.0));
-        if k < 1.0 { ctx.request_repaint(); }
-        egui::Area::new(egui::Id::new("palette-veil")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let resp = ui.allocate_rect(screen, Sense::click());
-            ui.painter().rect_filled(screen, 0.0, alpha(Color32::BLACK, (if tk.dark { 0.45 } else { 0.22 }) * k));
-            if resp.clicked() { close = true; }
-        });
-        let w = th::PALETTE_W.min(screen.width() - 80.0);
-        egui::Area::new(egui::Id::new("palette")).order(egui::Order::Foreground).fixed_pos(pos2(screen.center().x - w / 2.0, screen.top() + screen.height() * 0.12 - (1.0 - k) * 8.0)).show(ctx, |ui| {
-            ui.set_opacity(k);
-            let idx = ui.painter().add(egui::Shape::Noop);
-            let frame = egui::Frame::none().fill(tk.popover).rounding(th::r(th::RADIUS_XL + 4.0)).stroke(Stroke::new(1.0_f32, tk.border)).inner_margin(egui::Margin::same(sp(2.0)));
-            let resp = frame.show(ui, |ui| {
-                ui.set_width(w - sp(4.0));
-                ui.horizontal(|ui| {
-                    ui.set_height(48.0);
-                    ui.add_space(sp(2.0));
-                    icons::icon(ui, Icon::Search, 20.0, tk.muted_fg);
-                    ui.add_space(sp(2.0));
-                    let te = ui.add(egui::TextEdit::singleline(&mut st.query).id(egui::Id::new("palette-q")).frame(false).font(th::font(18.0))
-                        .hint_text(egui::RichText::new("Busca una sección, una app o una acción").color(tk.faint)).desired_width(ui.available_width() - 56.0));
-                    te.request_focus();
-                    if te.changed() { st.sel = 0; }
-                    kit::kbd(ui, "Esc");
-                });
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().line_segment([r.left_center(), r.right_center()], Stroke::new(1.0_f32, tk.border));
-                ui.add_space(sp(1.5));
-                if found.is_empty() {
-                    ui.add_space(sp(4.0));
-                    ui.vertical_centered(|ui| kit::label(ui, format!("Nada coincide con “{}”", st.query), th::SM, tk.muted_fg));
-                    ui.add_space(sp(4.0));
-                }
-                egui::ScrollArea::vertical().max_height(th::PALETTE_ROW * 9.0 + 4.0).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (i, (_, marks, (ic, text, hint, act))) in found.iter().enumerate() {
-                        let (rect, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), th::PALETTE_ROW + 4.0), Sense::click());
-                        let sel = i == st.sel;
-                        if sel { ui.painter().rect_filled(rect, th::RADIUS_FIELD, tk.current); if down || up { ui.scroll_to_rect(rect, None); } }
-                        else if rresp.hovered() { ui.painter().rect_filled(rect, th::RADIUS_FIELD, tk.hover); }
-                        if rresp.hovered() && ctx.input(|i| i.pointer.delta().length() > 0.0) { st.sel = i; }
-                        icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(17.0)), *ic, tk.muted_fg);
-                        // Texto con las letras encontradas en el color de acento (como Glint)
-                        let mut job = egui::text::LayoutJob::default();
-                        for (ci, ch) in text.chars().enumerate() {
-                            let hit = marks.contains(&ci);
-                            job.append(&ch.to_string(), 0.0, egui::TextFormat { font_id: th::font(th::SM + 1.0), color: if hit { tk.primary } else { tk.foreground }, ..Default::default() });
-                        }
-                        let g = ui.painter().layout_job(job);
-                        ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0), g, tk.foreground);
-                        if !hint.is_empty() { ui.painter().text(pos2(rect.right() - sp(3.0), rect.center().y), Align2::RIGHT_CENTER, hint, th::font(th::XS), tk.muted_fg); }
-                        if rresp.clicked() { chosen = Some(act.clone()); }
-                    }
-                });
-            });
-            let shapes: Vec<egui::Shape> = th::floating().iter().map(|s| egui::Shape::Rect(s.as_shape(resp.response.rect, egui::Rounding::same(th::RADIUS_XL + 4.0)))).collect();
-            ui.painter().set(idx, egui::Shape::Vec(shapes));
-        });
-        if let Some(a) = chosen {
-            close = true;
-            match a {
-                Act::Page(p) => self.go(p),
-                Act::Settings(i) => { self.go(Page::Ajustes); self.settings_page = i; }
-                Act::App(p) => { self.selected = p; self.filter = 0; self.go(Page::Actividad); }
-                Act::Theme(i) => { let mut s = self.settings.clone(); s.theme = i; core().update_settings(s); }
-                Act::Toggle(i) => { let mut s = self.settings.clone(); match i { 0 => s.limiter_on = !s.limiter_on, 1 => s.blocker_on = !s.blocker_on, _ => s.prio_on = !s.prio_on } core().update_settings(s); }
-                Act::Update => { self.go(Page::Actualizaciones); self.start_update_check(); }
-                Act::Folder => system::open_folder(&store::data_dir()),
-                Act::NewRule => self.dialog = Some(Dialog::Pick(Pick::Rule, String::new())),
-                Act::NewQuota => self.dialog = Some(Dialog::Pick(Pick::Quota, String::new())),
-            }
-        }
-        if !close { self.palette = Some(st); }
+        Some(
+            v_flex()
+                .absolute()
+                .right(rems(1.0))
+                .bottom(rems(1.0))
+                .child(col),
+        )
     }
 }
 
-/// Coincidencia difusa: todas las letras de `q` en orden. Puntúa seguidas e inicio de palabra.
-pub fn fuzzy(q: &str, text: &str) -> Option<(i32, Vec<usize>)> {
-    if q.is_empty() { return Some((0, Vec::new())); }
-    let chars: Vec<char> = text.to_lowercase().chars().collect();
-    let mut marks = Vec::new();
-    let mut score = 0i32;
-    let mut at = 0usize;
-    let mut prev: Option<usize> = None;
-    for qc in q.chars() {
-        let pos = (at..chars.len()).find(|&i| chars[i] == qc || fold(chars[i]) == fold(qc))?;
-        score += 10;
-        if prev.map(|p| p + 1 == pos).unwrap_or(false) { score += 15; }
-        if pos == 0 || chars.get(pos.wrapping_sub(1)).map(|c| !c.is_alphanumeric()).unwrap_or(true) { score += 20; }
-        marks.push(pos);
-        prev = Some(pos);
-        at = pos + 1;
+fn resolve_dark(theme: usize) -> bool {
+    match theme {
+        0 => false,
+        1 => true,
+        _ => system::system_light().map(|l| !l).unwrap_or(true),
     }
-    score -= (chars.len() as i32) / 4;
-    Some((score, marks))
-}
-fn fold(c: char) -> char { match c { 'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' | 'ü' => 'u', 'ñ' => 'n', c => c } }
-
-impl eframe::App for Grifo {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) { self.frame(ctx); }
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { core().save_all(); }
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { t().chrome.to_normalized_gamma_f32() }
 }
 
-fn main() -> eframe::Result {
-    let tray_start = std::env::args().any(|a| a == "--tray");
-    if !system::single_instance() { return Ok(()); }
-    let settings = core().settings.clone();
-    th::set_windows_accent(system::windows_accent());
-    core::start(|| { if let Some(c) = CTX.get() { c.request_repaint(); } });
+/// Cambia un ajuste en el motor y guarda `settings.json`.
+fn toggle_engine(f: impl FnOnce(&mut store::Settings)) {
+    let mut c = core::core();
+    let mut s = c.settings.clone();
+    f(&mut s);
+    c.update_settings(s);
+}
+
+impl Render for GrifoView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(rx) = &self.update_rx {
+            if let Ok((text, url)) = rx.try_recv() {
+                self.update_text = text;
+                self.update_url = url;
+                self.update_rx = None;
+            }
+        }
+        if !self.checked_once {
+            self.checked_once = true;
+            if core::core().settings.check_updates {
+                self.start_update_check();
+            }
+        }
+        let t = glint::tokens(cx).clone();
+
+        let sheet = v_flex()
+            .id("page-scroll")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(t.background)
+            .rounded_tl(px(glint::RADIUS_SHEET))
+            .border_t_1()
+            .border_l_1()
+            .border_color(t.stroke)
+            .overflow_hidden()
+            .overflow_y_scrollbar()
+            .child(self.page_body(cx));
+
+        let mut root = v_flex()
+            .id("grifo-root")
+            .key_context("Grifo")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .bg(t.chrome)
+            .text_color(t.foreground)
+            .text_size(rems(glint::SM))
+            .overflow_hidden()
+            .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .child(self.title_bar(&t, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .child(self.rail(&t, cx))
+                    .child(sheet),
+            );
+
+        if let Some(notices) = self.notices(&t) {
+            root = root.child(notices);
+        }
+        if self.palette.is_some() {
+            root = root.child(self.palette_overlay(cx));
+        }
+        root
+    }
+}
+
+fn main() {
+    let _tray_start = std::env::args().any(|a| a == "--tray");
+    if !system::single_instance() {
+        return;
+    }
+    drop(core::core());
+    core::start(|| {});
     system::spawn_tray();
-    let hidden = tray_start && settings.start_hidden && cfg!(windows);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]).with_min_inner_size([1020.0, 640.0])
-            .with_decorations(false).with_resizable(true).with_title("Grifo").with_visible(!hidden)
-            .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
-        ..Default::default()
-    };
-    eframe::run_native("Grifo", options, Box::new(|cc| { let _ = CTX.set(cc.egui_ctx.clone()); Ok(Box::new(Grifo::new())) }))
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            palette::bind(cx);
+            cx.bind_keys([KeyBinding::new("ctrl-k", OpenPalette, None)]);
+            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let bounds = Bounds::centered(None, gpui_kit::size(px(1360.), px(860.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(gpui_kit::size(px(1020.), px(640.))),
+                ..TitleBar::window_options()
+            };
+            let _ = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| GrifoView::new(window, cx))
+            });
+            cx.activate(true);
+        });
 }
