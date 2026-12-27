@@ -49,7 +49,8 @@ impl Grifo {
         let conns = if self.snap.conns.is_empty() { self.snap.apps.iter().map(|a| a.conns).sum::<u64>() } else { self.snap.conns.len() as u64 };
         let (rx, tx, units) = (self.snap.rx_bps, self.snap.tx_bps, self.units());
         let mut s = self.settings.clone();
-        kit::page_header(ui, "Actividad", &format!("{} aplicaciones · {} conexiones en vivo", self.snap.apps.len(), conns), |ui| {
+        let visibles = self.snap.apps.iter().filter(|a| !self.settings.hidden.contains(&a.path)).count();
+        kit::page_header(ui, "Actividad", &format!("{} aplicaciones · {} conexiones en vivo", visibles, conns), |ui| {
             speed_pill(ui, Icon::Up, &fmt_speed(tx, units), tk.ul);
             speed_pill(ui, Icon::Down, &fmt_speed(rx, units), tk.dl);
             ui.add_space(sp(2.0));
@@ -172,9 +173,9 @@ impl Grifo {
                             icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 32.0, r.center().y), Vec2::splat(13.0)), if lan { Icon::Lan } else { Icon::Globe }, if lan { tk.success } else { tk.ul });
                             kit::cell_text(ui, Rect::from_min_max(pos2(r.left() + 44.0, r.top()), r.max), &target, tk.muted_fg);
                         }
-                        "Bajada" => kit::cell_text(ui, r, if lan { "Red local" } else { "Internet" }, tk.faint),
-                        "Subida" => kit::cell_text(ui, r, &c.state, tk.faint),
-                        "Conex." => kit::cell_text(ui, r, &format!("PID {}", c.pid), tk.faint),
+                        "Bajada" => kit::cell_text_right(ui, r, if lan { "Red local" } else { "Internet" }, tk.faint),
+                        "Subida" => kit::cell_text_right(ui, r, &c.state, tk.faint),
+                        "Conex." => kit::cell_text_right(ui, r, &format!("PID {}", c.pid), tk.faint),
                         _ => {}
                     }).on_hover_text(format!("Local {} · Remoto {} · {}", c.local, if c.remote.is_empty() { "—" } else { &c.remote }, c.state));
                     continue;
@@ -203,30 +204,42 @@ impl Grifo {
                             kit::cell_text(ui, tr, &a.name, if blocked { tk.faint } else { tk.foreground });
                             if let Some(q) = &quota { if q.triggered { ui.painter().circle_filled(pos2(r.right() - 6.0, r.center().y), 3.5, tk.warning); } }
                         }
-                        "Bajada" => if measured { speed_cell(ui, r, Icon::Down, &fmt_speed(a.dl, units), if a.dl > 0 { tk.dl } else { tk.faint }) } else { kit::cell_text(ui, r, "—", tk.faint) },
-                        "Subida" => if measured { speed_cell(ui, r, Icon::Up, &fmt_speed(a.ul, units), if a.ul > 0 { tk.ul } else { tk.faint }) } else { kit::cell_text(ui, r, "—", tk.faint) },
+                        "Bajada" => if measured { speed_cell(ui, r, Icon::Down, &fmt_speed(a.dl, units), if a.dl > 0 { tk.dl } else { tk.faint }) } else { kit::cell_text_right(ui, r, "—", tk.faint) },
+                        "Subida" => if measured { speed_cell(ui, r, Icon::Up, &fmt_speed(a.ul, units), if a.ul > 0 { tk.ul } else { tk.faint }) } else { kit::cell_text_right(ui, r, "—", tk.faint) },
                         "Lím. bajada" => {
-                            let txt = if rule.dl_kbps > 0 { format!("{} kbps", rule.dl_kbps) } else { "Sin límite".into() };
-                            let pr = Rect::from_min_size(pos2(r.left(), r.center().y - 11.0), vec2((r.width() - 4.0).min(90.0), 22.0));
-                            let presp = ui.interact(pr, id.with("dlim"), Sense::click());
                             let on = rule.dl_kbps > 0;
-                            ui.painter().rect(pr, th::PILL, if on { alpha(tk.dl, 0.14) } else if presp.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { alpha(tk.dl, 0.5) } else { tk.border }));
-                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, txt, th::font(th::XS), if on { tk.dl } else { tk.muted_fg });
-                            if presp.on_hover_text("Límite de bajada (se guarda; Windows no permite aplicarlo por app sin un driver)").clicked() { cell_clicks.push(1); }
+                            let pw = (r.width() - 4.0).min(90.0);
+                            let pr = Rect::from_min_size(pos2(r.center().x - pw / 2.0, r.center().y - 11.0), vec2(pw, 22.0));
+                            let presp = ui.interact(pr, id.with("dlim"), Sense::click());
+                            if on {
+                                // Ámbar: la bajada se guarda pero Windows QoS no puede aplicarla por app.
+                                ui.painter().rect(pr, th::PILL, alpha(tk.warning, 0.12), Stroke::new(1.0_f32, alpha(tk.warning, 0.4)));
+                                ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("{} kbps", rule.dl_kbps), th::font(th::XS), tk.warning);
+                            } else {
+                                if presp.hovered() { ui.painter().rect_filled(pr, th::PILL, tk.hover); }
+                                ui.painter().text(pr.center(), Align2::CENTER_CENTER, "—", th::font(th::XS), tk.faint);
+                            }
+                            if presp.on_hover_text(if on { "Límite de bajada · solo guardado (Windows no permite aplicarlo por app sin un driver)" } else { "Sin límite de bajada · clic para poner uno (se guarda; Windows no permite aplicarlo por app sin un driver)" }).clicked() { cell_clicks.push(1); }
                         }
                         "Lím. subida" => {
-                            let txt = if rule.ul_kbps > 0 { format!("{} kbps", rule.ul_kbps) } else { "Sin límite".into() };
-                            let pr = Rect::from_min_size(pos2(r.left(), r.center().y - 11.0), vec2((r.width() - 4.0).min(90.0), 22.0));
-                            let presp = ui.interact(pr, id.with("lim"), Sense::click());
                             let on = rule.ul_kbps > 0;
-                            ui.painter().rect(pr, th::PILL, if on { tk.selected } else if presp.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { alpha(tk.primary, 0.5) } else { tk.border }));
-                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, txt, th::font(th::XS), if on { tk.primary } else { tk.muted_fg });
+                            let pw = (r.width() - 4.0).min(90.0);
+                            let pr = Rect::from_min_size(pos2(r.center().x - pw / 2.0, r.center().y - 11.0), vec2(pw, 22.0));
+                            let presp = ui.interact(pr, id.with("lim"), Sense::click());
+                            if on {
+                                ui.painter().rect(pr, th::PILL, tk.selected, Stroke::new(1.0_f32, alpha(tk.primary, 0.5)));
+                                ui.painter().text(pr.center(), Align2::CENTER_CENTER, format!("{} kbps", rule.ul_kbps), th::font(th::XS), tk.primary);
+                            } else {
+                                if presp.hovered() { ui.painter().rect_filled(pr, th::PILL, tk.hover); }
+                                ui.painter().text(pr.center(), Align2::CENTER_CENTER, "—", th::font(th::XS), tk.faint);
+                            }
                             if presp.on_hover_text("Editar límites").clicked() { cell_clicks.push(1); }
                         }
                         "Bloqueo" => {
-                            let br = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), Vec2::splat(24.0));
+                            let br = Rect::from_center_size(pos2(r.center().x, r.center().y), Vec2::splat(24.0));
                             let bresp = ui.interact(br, id.with("blk"), Sense::click());
                             if bresp.hovered() { ui.painter().rect_filled(br, th::RADIUS, tk.hover); }
+                            if blocked { ui.painter().circle_filled(br.center(), 12.0, alpha(tk.destructive, 0.16)); }
                             icons::paint(ui.painter(), br.shrink(4.0), Icon::Ban, if blocked { tk.destructive } else { tk.faint });
                             if bresp.on_hover_text(if blocked { "Permitir" } else { "Bloquear (entrada y salida)" }).clicked() { cell_clicks.push(2); }
                         }
@@ -234,9 +247,9 @@ impl Grifo {
                             let pc = match rule.priority.as_str() { "Crítica" => tk.destructive, "Alta" => tk.warning, "Baja" => tk.faint, _ => tk.muted_fg };
                             kit::cell_text(ui, r, &rule.priority, pc);
                         }
-                        "Descargado" => { let v = self.today.apps.get(&a.path).map(|x| x.rx).unwrap_or(0); kit::cell_text(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
-                        "Enviado" => { let v = self.today.apps.get(&a.path).map(|x| x.tx).unwrap_or(0); kit::cell_text(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
-                        _ => kit::cell_text(ui, r, &a.conns.to_string(), tk.foreground),
+                        "Descargado" => { let v = self.today.apps.get(&a.path).map(|x| x.rx).unwrap_or(0); kit::cell_text_right(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
+                        "Enviado" => { let v = self.today.apps.get(&a.path).map(|x| x.tx).unwrap_or(0); kit::cell_text_right(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
+                        _ => kit::cell_text_right(ui, r, &a.conns.to_string(), tk.foreground),
                     }
                 });
                 for c in cell_clicks { actions.push((a.path.clone(), c)); }
@@ -303,7 +316,7 @@ impl Grifo {
         let hidden = self.settings.hidden.len();
         ui.painter().text(pos2(bar.left(), bar.center().y), Align2::LEFT_CENTER,
             format!("{shown} apps{}", if hidden > 0 { format!(" · {hidden} ocultas") } else { String::new() }), th::font(th::XS), tk.muted_fg);
-        let meas = if self.snap.demo { "datos de demostración".to_string() } else if self.snap.etw_ok { format!("medido en {} ms · ETW", self.snap.took_ms) } else { format!("leído en {} ms", self.snap.took_ms) };
+        let meas = if self.snap.demo { "datos de demostración".to_string() } else if self.snap.etw_ok { "ETW · en vivo".to_string() } else { format!("leído en {} ms", self.snap.took_ms) };
         let g = ui.painter().layout_no_wrap(meas, th::font(th::XS), tk.muted_fg);
         let gx = bar.right() - g.size().x;
         icons::paint(ui.painter(), Rect::from_center_size(pos2(gx - 10.0, bar.center().y), Vec2::splat(12.0)), Icon::Bolt, tk.muted_fg);
@@ -353,7 +366,9 @@ impl Grifo {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 kit::semi(ui, &a.name, 17.0, tk.foreground);
-                kit::label(ui, backend::short_path(if a.path.is_empty() { "Proceso del sistema" } else { &a.path }, 40), th::XXS + 0.5, tk.faint).on_hover_text(&a.path);
+                let (fname, dir) = match a.path.rsplit_once(['\\', '/']) { Some((d, f)) => (f.to_string(), d.to_string()), None => (a.path.clone(), String::new()) };
+                let ruta = if a.path.is_empty() { "Proceso del sistema".to_string() } else if dir.is_empty() { fname } else { format!("{} · {}", fname, backend::short_path(&dir, 32)) };
+                kit::label(ui, ruta, th::XXS + 0.5, tk.faint).on_hover_text(&a.path);
             });
         });
         ui.add_space(sp(3.0));
@@ -364,11 +379,22 @@ impl Grifo {
         let mut open_rule = false;
         let mut open_quota = false;
         kit::section(ui, "", |rows| {
-            rows.row("Bloquear", if blocked_by_blocker { "Denegada por el bloqueador" } else { "Entrada y salida · firewall" }, |ui| { kit::switch(ui, &mut rule.blocked); });
+            rows.row("Bloquear", if blocked_by_blocker { "Denegada por el bloqueador" } else { "Entrada y salida · firewall" }, |ui| {
+                // El diseño va de derecha a izquierda: primero el interruptor y a su izquierda el estado.
+                kit::switch(ui, &mut rule.blocked);
+                kit::label(ui, if rule.blocked { "Activado" } else { "Desactivado" }, th::XS, if rule.blocked { tk.destructive } else { tk.muted_fg });
+            });
             rows.row("Límite de subida", "Real, con QoS de Windows", |ui| {
                 if kit::button(ui, Btn::Secondary, None, &if rule.ul_kbps > 0 { format!("{} kbps", rule.ul_kbps) } else { "Sin límite".into() }).clicked() { open_rule = true; }
             });
-            rows.row("Límite de bajada", "QoS no regula la entrada", |ui| { kit::label(ui, if rule.dl_kbps > 0 { format!("{} kbps", rule.dl_kbps) } else { "—".into() }, th::XS, tk.muted_fg); });
+            rows.row("Límite de bajada", "QoS no regula la entrada", |ui| {
+                if rule.dl_kbps > 0 {
+                    kit::label(ui, format!("{} kbps", rule.dl_kbps), th::XS, tk.warning);
+                    kit::badge(ui, "Solo guardado", tk.warning).on_hover_text("Windows no aplica la bajada por app sin un driver propio: la regla se guarda");
+                } else {
+                    kit::label(ui, "—", th::XS, tk.faint);
+                }
+            });
             rows.row("Prioridad", "Marca DSCP", |ui| {
                 egui::ComboBox::from_id_salt(("prio", &a.path)).width(96.0).selected_text(rule.priority.clone()).show_ui(ui, |ui| {
                     for p in store::PRIORITIES { ui.selectable_value(&mut rule.priority, p.to_string(), p); }
@@ -392,6 +418,10 @@ impl Grifo {
                     legend(ui, tk.ul, &format!("Subida {}", fmt_speed(a.ul, units)));
                 });
                 kit::area_chart(ui, 84.0, &data, units, if self.snap.etw_ok || self.snap.demo { "Midiendo…" } else { "Sin medición por app (falta administrador)" });
+                ui.horizontal(|ui| {
+                    kit::label(ui, "antes", th::XXS, tk.faint);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { kit::label(ui, "ahora", th::XXS, tk.faint); });
+                });
                 let today = self.today.apps.get(&a.path).cloned().unwrap_or_default();
                 kit::label(ui, format!("Hoy: Bajada {} · Subida {}", fmt_bytes(today.rx), fmt_bytes(today.tx)), th::XS, tk.muted_fg);
             });
@@ -506,7 +536,7 @@ impl Grifo {
                            kit::cell_text(ui, Rect::from_min_max(pos2(ir.right() + sp(2.5), r.top()), r.max), n, tk.foreground); }
                     1 => { let (c, s) = if live.map(|a| a.established > 0).unwrap_or(false) { (tk.success, "En línea") } else if live.is_some() { (tk.warning, "Abierta") } else { (tk.faint, "Inactiva") };
                            ui.painter().circle_filled(pos2(r.left() + 4.0, r.center().y), 3.5, c); kit::cell_text(ui, Rect::from_min_max(pos2(r.left() + 14.0, r.top()), r.max), s, tk.muted_fg); }
-                    2 => kit::cell_text(ui, r, &if today > 0 { fmt_bytes(today) } else { "—".into() }, tk.muted_fg),
+                    2 => kit::cell_text_right(ui, r, &if today > 0 { fmt_bytes(today) } else { "—".into() }, tk.muted_fg),
                     3 => kit::cell_text(ui, r, &summary, if summary == "Sin reglas" { tk.faint } else { tk.foreground }),
                     _ => { let br = Rect::from_min_size(pos2(r.left(), r.center().y - 12.0), vec2(r.width().min(110.0), 24.0));
                            let b = ui.interact(br, id.with("edit"), Sense::click());
@@ -1179,10 +1209,13 @@ fn engine_chip(ui: &mut Ui, name: &str, on: &mut bool) {
     let tk = t();
     if kit::chip(ui, name, *on, Some(if *on { tk.success } else { tk.faint }), None).on_hover_text(if *on { "Activo · clic para pausar" } else { "En pausa · clic para activar" }).clicked() { *on = !*on; }
 }
-/// Velocidad con su flecha dibujada (nunca un glifo de fuente).
+/// Velocidad con su flecha dibujada (nunca un glifo de fuente), alineada a la derecha de su columna.
 fn speed_cell(ui: &Ui, r: Rect, ic: Icon, text: &str, color: Color32) {
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 6.0, r.center().y), Vec2::splat(11.0)), ic, color);
-    kit::cell_text(ui, Rect::from_min_max(pos2(r.left() + 15.0, r.top()), r.max), text, color);
+    let g = ui.painter().layout_no_wrap(text.to_string(), th::font(th::SM - 0.5), color);
+    let tx = r.right() - g.size().x;
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(tx - 7.5, r.center().y), Vec2::splat(11.0)), ic, color);
+    let clip = ui.painter().with_clip_rect(r);
+    clip.galley(pos2(tx, r.center().y - g.size().y / 2.0), g, color);
 }
 fn legend(ui: &mut Ui, color: Color32, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
