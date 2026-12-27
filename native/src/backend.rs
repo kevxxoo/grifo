@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.5";
+pub const VERSION: &str = "1.3.6";
 pub const UPDATE_REPO: &str = "kevxxoo/grifo";
 
 #[derive(Clone, Default, Debug)]
@@ -118,10 +118,33 @@ mod etw {
         } else if v6 && data.len() >= 40 {
             is_private_v6(&data[8..24]) && is_private_v6(&data[24..40])
         } else { false };
-        if let Ok(mut g) = ETW_BYTES.lock() {
-            let e = g.get_or_insert_with(HashMap::new).entry(pid).or_insert([0; 4]);
-            if recv { e[0] += size; if lan { e[2] += size; } } else { e[1] += size; if lan { e[3] += size; } }
+        // Acumulación local al hilo ETW: bloquear el mutex global por
+        // paquete disparaba el CPU con tráfico (ahora ETW sí corre, como
+        // administrador). Se vuelca al mapa compartido cada 250 ms.
+        thread_local! {
+            static LOCAL: std::cell::RefCell<HashMap<u32, [u64; 4]>> = std::cell::RefCell::new(HashMap::new());
+            static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
         }
+        LOCAL.with(|local| {
+            let mut m = local.borrow_mut();
+            let e = m.entry(pid).or_insert([0; 4]);
+            if recv { e[0] += size; if lan { e[2] += size; } } else { e[1] += size; if lan { e[3] += size; } }
+            let due = LAST.with(|last| {
+                let now = Instant::now();
+                let due = last.get().map(|t| now.duration_since(t) >= Duration::from_millis(250)).unwrap_or(true);
+                if due { last.set(Some(now)); }
+                due
+            });
+            if due && !m.is_empty() {
+                if let Ok(mut g) = ETW_BYTES.lock() {
+                    let shared = g.get_or_insert_with(HashMap::new);
+                    for (pid, v) in m.drain() {
+                        let e = shared.entry(pid).or_insert([0; 4]);
+                        for i in 0..4 { e[i] += v[i]; }
+                    }
+                }
+            }
+        });
     }
     pub fn spawn() {
         std::thread::spawn(|| unsafe {
@@ -817,6 +840,15 @@ mod native {
     /// recurso de sistema por tipo. Esto es lo que faltaba: antes solo se
     /// miraba el primer servicio y su .exe, y casi todo caía al genérico.
     fn service_icon_candidates(service: &str) -> Vec<String> {
+        // Caché por servicio: registro + SCM una sola vez por servicio,
+        // no por cada svchost nuevo que aparezca.
+        static CACHE: std::sync::Mutex<Option<HashMap<String, Vec<String>>>> = std::sync::Mutex::new(None);
+        if let Ok(g) = CACHE.lock() { if let Some(m) = g.as_ref() { if let Some(v) = m.get(service) { return v.clone(); } } }
+        let out = service_icon_candidates_uncached(service);
+        if let Ok(mut g) = CACHE.lock() { g.get_or_insert_with(HashMap::new).insert(service.to_string(), out.clone()); }
+        out
+    }
+    fn service_icon_candidates_uncached(service: &str) -> Vec<String> {
         let base = format!(r"SYSTEM\CurrentControlSet\Services\{service}");
         let mut out = Vec::new();
         for raw in [

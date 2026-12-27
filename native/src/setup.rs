@@ -491,7 +491,7 @@ pub fn run() -> eframe::Result {
         logo: None, preview: preview.is_some(), shot, frames: 0, shot_done: false, dir, started };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 500.0]).with_resizable(false).with_decorations(false).with_transparent(true)
+            .with_inner_size([440.0, 500.0]).with_resizable(false).with_decorations(false)
             .with_title("Grifo")
             .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
         ..Default::default()

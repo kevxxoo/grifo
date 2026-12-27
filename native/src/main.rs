@@ -248,10 +248,21 @@ fn is_generic_icon(img: &(usize, usize, Vec<u8>)) -> bool {
 }
 #[cfg(windows)]
 fn try_icon_candidate(path: &str, index: Option<i32>) -> Option<(usize, usize, Vec<u8>)> {
+    // Caché global por candidato (también negativos): la misma DLL de
+    // servicio aparece en muchos svchost y no se extrae dos veces.
+    static CACHE: std::sync::Mutex<Option<HashMap<String, Option<(usize, usize, Vec<u8>)>>>> = std::sync::Mutex::new(None);
+    let key = format!("{path}\t{}", index.map(|i| i.to_string()).unwrap_or_default());
+    if let Ok(g) = CACHE.lock() { if let Some(m) = g.as_ref() { if let Some(v) = m.get(&key) { return v.clone(); } } }
+    let out = try_icon_candidate_uncached(path, index);
+    if let Ok(mut g) = CACHE.lock() { g.get_or_insert_with(HashMap::new).insert(key, out.clone()); }
+    out
+}
+#[cfg(windows)]
+fn try_icon_candidate_uncached(path: &str, index: Option<i32>) -> Option<(usize, usize, Vec<u8>)> {
     use windows_sys::Win32::UI::Shell::{ExtractIconExW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
     if path.is_empty() || !std::path::Path::new(path).is_file() { return None; }
-    let indices: Vec<i32> = match index { Some(i) => vec![i], None => (0..6).collect() };
+    let indices: Vec<i32> = match index { Some(i) => vec![i], None => (0..3).collect() };
     for size in [48, 32] {
         for i in &indices {
             let out = raw_private_icon(path, *i, size);
@@ -929,7 +940,7 @@ impl eframe::App for Grifo {
         self.frame(ctx);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { core().save_all(); }
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { t().chrome.to_normalized_gamma_f32() }
 }
 
 fn main() -> eframe::Result {
@@ -952,7 +963,8 @@ fn main() -> eframe::Result {
     let hidden = tray_start && settings.start_hidden && cfg!(windows);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]).with_min_inner_size([1020.0, 640.0])
-            .with_decorations(false).with_transparent(true).with_resizable(true).with_title("Grifo").with_visible(!hidden)
+            .with_decorations(false).with_resizable(true) // sin transparencia: la región Mac recorta y DWM no compone sin freno
+            .with_title("Grifo").with_visible(!hidden)
             .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
         ..Default::default()
     };
