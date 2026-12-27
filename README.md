@@ -3,7 +3,7 @@
 Control de ancho de banda por aplicación para Windows, gratis y de código
 abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 
-![Grifo 1.3.5, modo oscuro y claro](captura-ambos-modos.svg)
+![Grifo 1.3.7, modo oscuro y claro](captura-ambos-modos.png)
 
 ## Qué hace
 - **Actividad** en vivo por aplicación (ETW), con límites, bloqueo y menú contextual.
