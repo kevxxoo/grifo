@@ -1,0 +1,75 @@
+name: Compilar Grifo
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Versión
+        id: ver
+        shell: bash
+        run: echo "version=$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Tests
+        working-directory: native
+        run: cargo test --release
+
+      - name: Compilar Grifo
+        working-directory: native
+        run: cargo build --release --bin grifo
+
+      - name: Instalador propio (egui, Grifo embebido)
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp native/target/release/grifo.exe dist/Grifo-portable.exe
+          export GRIFO_PAYLOAD="$GITHUB_WORKSPACE/dist/Grifo-portable.exe"
+          cd native && cargo build --release --bin grifo-setup
+          cp target/release/grifo-setup.exe "../dist/Grifo_${{ steps.ver.outputs.version }}_x64-setup.exe"
+
+      - name: Capturas del instalador (auditoría visual)
+        shell: bash
+        continue-on-error: true
+        run: |
+          SETUP="dist/Grifo_${{ steps.ver.outputs.version }}_x64-setup.exe"
+          for estado in ready installing done; do
+            timeout 30 "./$SETUP" --preview=$estado --shot="$GITHUB_WORKSPACE/dist/instalador-$estado.png" || true
+          done
+          ls -la dist/*.png || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Grifo-${{ steps.ver.outputs.version }}
+          path: |
+            dist/Grifo-portable.exe
+            dist/Grifo_*_x64-setup.exe
+            dist/instalador-*.png
+
+      - name: Publicar versión
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.ver.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Grifo-portable.exe dist/Grifo_*_x64-setup.exe --clobber
+          else
+            gh release create "$TAG" dist/Grifo-portable.exe dist/Grifo_*_x64-setup.exe --title "Grifo $TAG" --generate-notes
+          fi
