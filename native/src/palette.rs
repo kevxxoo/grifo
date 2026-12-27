@@ -10,7 +10,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rems, App, Context, Div, Entity, FontWeight, KeyBinding, Subscription, Window,
+    div, px, rems, App, Context, Div, Entity, FontWeight, KeyBinding, Stateful, Subscription, Window,
 };
 
 gpui_kit::actions!(
@@ -304,7 +304,7 @@ impl GrifoView {
     }
 
     /// La paleta dibujada sobre la ventana: fondo atenuado y panel flotante centrado arriba.
-    pub(crate) fn palette_overlay(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn palette_overlay(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = glint::tokens(cx).clone();
         let results = self.palette_results(cx);
         let active = self.palette.as_ref().map(|p| p.active).unwrap_or(0).min(results.len().saturating_sub(1));
