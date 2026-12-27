@@ -164,6 +164,7 @@ fn render() {
         let mut app = Grifo::new();
         app.page = p;
         app.page_since = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        app.expanded.insert("C:\\Program Files\\uTorrent\\uTorrent.exe".into());
         if let Ok(sp) = std::env::var("GRIFO_SETTINGS_PAGE") { app.settings_page = sp.parse().unwrap_or(0); }
         if std::env::var("GRIFO_PALETTE").is_ok() { app.palette = Some(crate::PaletteState { query: "es".into(), sel: 0, opened: std::time::Instant::now() - std::time::Duration::from_secs(5) }); }
         if std::env::var("GRIFO_DIALOG").is_ok() { app.dialog = Some(crate::Dialog::Rule(Rule { app: "uTorrent".into(), path: "C:\\Program Files\\uTorrent\\uTorrent.exe".into(), ul_kbps: 512, sched_on: true, ..Default::default() }, true)); }

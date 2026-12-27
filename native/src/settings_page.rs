@@ -10,7 +10,7 @@ use crate::theme::{self as th, sp, t};
 use crate::{ConfirmAct, Dialog, Grifo};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Ui, Vec2};
 
-pub const PAGES: [(&str, Icon, &str, &str); 8] = [
+pub const PAGES: [(&str, Icon, &str, &str); 9] = [
     ("Apariencia", Icon::Palette, "Aspecto", "Tema, color de acento, animaciones, densidad y unidades"),
     ("General", Icon::Monitor, "Funcionamiento", "Inicio con Windows, bandeja y actualizaciones"),
     ("Servicio", Icon::Power, "Funcionamiento", "Limitador, bloqueador y prioridades"),
@@ -18,7 +18,8 @@ pub const PAGES: [(&str, Icon, &str, &str); 8] = [
     ("Estadísticas", Icon::Chart, "Funcionamiento", "Qué se guarda y durante cuánto tiempo"),
     ("Datos", Icon::Database, "Datos", "Dónde vive la configuración y cómo copiarla"),
     ("Acerca de", Icon::Info, "Grifo", "Versión, licencias y créditos"),
-    ("Actualizaciones", Icon::Download, "Grifo", "Comprobar si hay una versión nueva"),
+    ("Actualizaciones", Icon::Download, "Grifo", "Versión instalada, novedades y descargas"),
+    ("Donar", Icon::Heart, "Grifo", "Apoya el proyecto con USDT"),
 ];
 pub const UPDATES: usize = 7;
 /// Índice de búsqueda: (sección, ajuste, palabras extra).
@@ -87,6 +88,7 @@ impl Grifo {
                 4 => self.s_estadisticas(ui, &mut s),
                 5 => self.s_datos(ui),
                 6 => self.s_acerca(ui),
+                8 => donate_card(ui),
                 _ => self.s_actualizaciones(ui, &mut s),
             }
             if s != self.settings { core().update_settings(s); }
@@ -255,26 +257,44 @@ impl Grifo {
             });
             rows.note("Interfaz hecha con egui/eframe (MIT/Apache-2.0). Fuente Segoe UI de Windows, leída del sistema (no se incluye).");
         });
-        kit::section(ui, "Donar", |rows| {
-            rows.note("Si Grifo te sirve, puedes apoyar el proyecto con USDT (red BEP20 / BNB Smart Chain):");
-            rows.row("0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073", "", |ui| {
-                if kit::button(ui, Btn::Secondary, Some(Icon::Copy), "Copiar").clicked() { ui.ctx().copy_text("0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073".into()); core().notify("Dirección copiada.", false); }
-            });
-        });
+        donate_card(ui);
     }
 
     fn s_actualizaciones(&mut self, ui: &mut Ui, s: &mut store::Settings) {
         let tk = t();
         let checking = self.update_rx.is_some();
         let mut check = false;
-        kit::section(ui, "", |rows| {
-            rows.row(&format!("Versión instalada: {VERSION}"), &self.update_text, |ui| {
-                ui.add_enabled_ui(!checking, |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::Refresh), if checking { "Comprobando…" } else { "Comprobar ahora" }).clicked() { check = true; } });
+        let newer = self.update_url.clone();
+        let idx = ui.painter().add(egui::Shape::Noop);
+        let resp = kit::card_frame().inner_margin(egui::Margin::same(sp(5.0))).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if let Some(l) = &self.logo { ui.add(egui::Image::new(l).fit_to_exact_size(Vec2::splat(56.0))); }
+                ui.add_space(sp(2.0));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = sp(1.0);
+                    kit::semi(ui, if newer.is_some() { "Hay una versión nueva de Grifo" } else { "Grifo está al día" }, 18.0, tk.foreground);
+                    ui.horizontal(|ui| {
+                        kit::badge(ui, &format!("Instalada {VERSION}"), tk.muted_fg);
+                        if newer.is_some() { kit::badge(ui, self.update_text.trim_start_matches("Hay versión nueva: ").trim_end_matches('.'), tk.primary); }
+                    });
+                    kit::label(ui, &self.update_text, th::XS, tk.muted_fg);
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(u) = &newer { if kit::button(ui, Btn::Primary, Some(Icon::Download), "Descargar").clicked() { system::open_url(u); } }
+                    ui.add_enabled_ui(!checking, |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::Refresh), if checking { "Comprobando…" } else { "Comprobar ahora" }).clicked() { check = true; } });
+                });
             });
-            if let Some(u) = self.update_url.clone() {
-                rows.row("Hay una versión nueva", "Descarga el instalador o el portable desde GitHub", |ui| { if kit::button(ui, Btn::Primary, Some(Icon::Download), "Descargar").clicked() { system::open_url(&u); } });
-            }
-            rows.switch_row("Comprobar al abrir", "", &mut s.check_updates);
+        });
+        let shapes: Vec<egui::Shape> = th::raised().iter().map(|sh| egui::Shape::Rect(sh.as_shape(resp.response.rect, egui::Rounding::same(th::RADIUS_LG)))).collect();
+        ui.painter().set(idx, egui::Shape::Vec(shapes));
+        ui.add_space(sp(3.0));
+        kit::section(ui, &format!("Novedades de {VERSION}"), |rows| {
+            for n in CHANGELOG { rows.row(n.0, n.1, |_| {}); }
+        });
+        kit::section(ui, "", |rows| {
+            rows.switch_row("Comprobar al abrir", "Consulta las versiones publicadas en GitHub", &mut s.check_updates);
+            rows.row("Todas las versiones", "github.com/kevxxoo/grifo/releases", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kevxxoo/grifo/releases"); } });
         });
         if check { self.start_update_check(); }
         let _ = (tk, backend::UPDATE_REPO);
@@ -290,3 +310,55 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
+
+const CHANGELOG: [(&str, &str); 6] = [
+    ("Botones de ventana de Glint", "Puntos rojo, amarillo y verde; al pasar el ratón muestran ×, − y □"),
+    ("Iconos reales de cada programa", "Se leen del .exe (48 px); si no tiene, un icono de aplicación, nunca una letra"),
+    ("Sin cuadrados vacíos", "Todas las flechas y marcas se dibujan como vectores"),
+    ("Actividad como NetLimiter", "Árbol de conexiones, límites de bajada y subida, totales y menú completo"),
+    ("Velocidad en vivo", "Medición ETW más robusta y reapertura como administrador en un clic"),
+    ("Donar", "Tarjeta con la dirección, botón Copiar y código QR"),
+];
+
+const DONATE_ADDR: &str = "0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073";
+/// Tarjeta de donación: red, dirección en un campo, botón Copiar y QR dibujado con vectores.
+pub fn donate_card(ui: &mut Ui) {
+    let tk = t();
+    ui.add_space(sp(2.0));
+    ui.horizontal(|ui| { ui.set_min_height(sp(7.0)); kit::semi(ui, "Donar", th::SM, tk.foreground); });
+    ui.add_space(sp(1.0));
+    kit::card_frame().inner_margin(egui::Margin::same(sp(5.0))).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            // QR
+            let qr = qrcodegen::QrCode::encode_text(DONATE_ADDR, qrcodegen::QrCodeEcc::Medium).ok();
+            let side = 132.0;
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+            ui.painter().rect_filled(r, th::RADIUS_LG, Color32::WHITE);
+            if let Some(q) = qr {
+                let n = q.size();
+                let m = (side - 16.0) / n as f32;
+                for y in 0..n { for x in 0..n { if q.get_module(x, y) {
+                    ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + 8.0 + x as f32 * m, r.top() + 8.0 + y as f32 * m), Vec2::splat(m + 0.3)), 0.0, Color32::BLACK);
+                } } }
+            }
+            ui.add_space(sp(4.0));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = sp(1.5);
+                ui.horizontal(|ui| { icons::icon(ui, Icon::Heart, 18.0, tk.primary); kit::semi(ui, "Apoya Grifo", 16.0, tk.foreground); });
+                kit::wrap_muted(ui, "Grifo es gratis y de código abierto. Si te sirve, puedes donar USDT. Envía solo por la red indicada.");
+                ui.horizontal(|ui| { kit::badge(ui, "USDT", tk.success); kit::badge(ui, "BEP20 · BNB Smart Chain", tk.warning); });
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 120.0).max(200.0);
+                    egui::Frame::none().fill(tk.field).stroke(Stroke::new(1.0_f32, tk.input)).rounding(th::r(th::RADIUS_FIELD)).inner_margin(egui::Margin::symmetric(sp(3.0), sp(2.0))).show(ui, |ui| {
+                        ui.set_width(w);
+                        ui.add(egui::Label::new(egui::RichText::new(DONATE_ADDR).size(th::SM - 0.5).family(egui::FontFamily::Monospace).color(tk.foreground)).truncate());
+                    });
+                    if kit::button(ui, Btn::Primary, Some(Icon::Copy), "Copiar").clicked() { ui.ctx().copy_text(DONATE_ADDR.into()); core().notify("Dirección copiada al portapapeles.", false); }
+                });
+                kit::label(ui, "Escanea el QR con tu billetera o copia la dirección.", th::XS, tk.faint);
+            });
+        });
+    });
+    ui.add_space(sp(3.0));
+}

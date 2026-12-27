@@ -7,7 +7,7 @@ pub enum Icon {
     Activity, Filter, Apps, Globe, List, Ban, Bars, Gauge, Chart, Clock, Gear, Download,
     Search, Close, Plus, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, ArrowRight, Monitor, Check, Trash,
     Edit, Eye, EyeOff, Folder, Copy, Shield, Bolt, Info, Calendar, Palette, Bell, Power,
-    Database, Heart, Lan, Pause, Play, Command, Up, Down, Sun, Moon, Grip, Dots, Refresh, Warning,
+    Database, Heart, Lan, Pause, Play, Command, Up, Down, Sun, Moon, Grip, Dots, Refresh, Warning, AppWindow, Gift,
 }
 
 pub fn paint(p: &egui::Painter, rect: Rect, ic: Icon, color: Color32) {
@@ -75,6 +75,8 @@ pub fn paint(p: &egui::Painter, rect: Rect, ic: Icon, color: Color32) {
         Icon::Moon => { arc(12., 12., 8.5, PI * 0.35, PI * 1.85); arc(16.5, 8., 6.5, PI * 0.6, PI * 1.25); }
         Icon::Grip => { for y in [7., 12., 17.] { dot(9., y, 1.3); dot(15., y, 1.3); } }
         Icon::Dots => { for x in [6., 12., 18.] { dot(x, 12., 1.5); } }
+        Icon::AppWindow => { rrect(2.5, 4., 21.5, 20., 2.5); line(&[(2.5, 9.), (21.5, 9.)]); dot(6., 6.5, 0.9); dot(9., 6.5, 0.9); }
+        Icon::Gift => { rrect(3., 8., 21., 12., 1.); rrect(4.5, 12., 19.5, 21., 1.); line(&[(12., 8.), (12., 21.)]); arc(9.5, 6., 2.5, PI * 0.2, PI * 1.6); arc(14.5, 6., 2.5, -PI * 0.6, PI * 0.8); }
         Icon::Refresh => { arc(12., 12., 8., -PI * 0.1, PI * 1.5); line(&[(16., 4.5), (20.5, 4.5), (20.5, 9.)]); }
     }
 }
