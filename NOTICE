@@ -5,12 +5,12 @@ Partes de terceros
 ------------------
 
 Glint — https://github.com/shadijhade/glint
-El lenguaje visual de Grifo está portado de Glint a egui: paletas clara y oscura
+El lenguaje visual de Grifo viene de Glint, ahora sobre GPUI (gpui-kit): paletas clara y oscura
 (crates/glint-kit/src/theme.rs), escala de espacios, radios y alturas de fila
 (theme/size.rs), sombras "raised" y "floating" (theme/elevation.rs), tiempos y
 curvas de animación (theme/motion.rs), y la estructura de la ventana de ajustes,
 la paleta de comandos, los menús y las tarjetas de ajustes (crates/glint-views).
-No se incluye código de GPUI ni recursos gráficos de Glint.
+Se reutilizan los tokens visuales de glint-kit con atribución MIT; no se incluye marca ni recursos gráficos de Glint.
 
 MIT License
 
