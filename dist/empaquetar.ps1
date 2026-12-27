@@ -1,7 +1,7 @@
 # Empaqueta Grifo: el propio ejecutable es el instalador premium segun su nombre.
 $ErrorActionPreference = 'Stop'
 
-$version = '1.3.7'
+$version = '1.3.8'
 if (Test-Path 'native/Cargo.toml') {
   $m = Select-String -Path 'native/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
   if ($m) { $version = $m.Matches[0].Groups[1].Value }

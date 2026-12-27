@@ -10,7 +10,7 @@ use crate::theme::{self as th, sp, t};
 use crate::{ConfirmAct, Dialog, Grifo};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Ui, Vec2};
 
-pub const PAGES: [(&str, Icon, &str, &str); 9] = [
+pub const PAGES: [(&str, Icon, &str, &str); 10] = [
     ("Apariencia", Icon::Palette, "Aspecto", "Tema, color de acento, animaciones, densidad y unidades"),
     ("General", Icon::Monitor, "Funcionamiento", "Inicio con Windows, bandeja y actualizaciones"),
     ("Servicio", Icon::Power, "Funcionamiento", "Limitador, bloqueador y prioridades"),
@@ -20,10 +20,12 @@ pub const PAGES: [(&str, Icon, &str, &str); 9] = [
     ("Acerca de", Icon::Info, "Grifo", "Versión, licencias y créditos"),
     ("Actualizaciones", Icon::Download, "Grifo", "Versión instalada, novedades y descargas"),
     ("Donar", Icon::Heart, "Grifo", "Apoya el proyecto con USDT"),
+    ("Ayuda y errores", Icon::Info, "Grifo", "Reporta errores y sugiere mejoras en GitHub"),
 ];
 pub const UPDATES: usize = 7;
+pub const HELP: usize = 9;
 /// Índice de búsqueda: (sección, ajuste, palabras extra).
-const INDEX: [(usize, &str, &str); 24] = [
+const INDEX: [(usize, &str, &str); 27] = [
     (0, "Tema", "claro oscuro sistema modo"), (0, "Color de acento", "color rosa azul windows"), (0, "Animaciones", "movimiento rapidas"),
     (0, "Densidad de las listas", "compacta filas"), (0, "Unidades de velocidad", "kbps mbps kb/s"),
     (1, "Abrir Grifo al iniciar Windows", "arranque inicio registro"), (1, "Empezar oculto en la bandeja", "minimizado"), (1, "Cerrar a la bandeja", "bandeja tray icono"),
@@ -32,6 +34,7 @@ const INDEX: [(usize, &str, &str); 24] = [
     (3, "Modo para apps nuevas", "preguntar denegar permitir ask"), (3, "Apps de Windows", "sistema excluir"),
     (4, "Guardar estadísticas", "consumo"), (4, "Guardar historial", "conexiones csv"), (4, "Días que se conservan", "borrar antiguos"), (4, "Avisos de cuota", "notificacion"),
     (5, "Carpeta de datos", "json configuracion"), (5, "Exportar configuración", "copia respaldo"), (6, "Licencias", "mit glint"), (7, "Buscar actualizaciones", "version nueva"),
+    (9, "Reportar un error", "bug fallo github issue"), (9, "Sugerir una mejora", "idea sugerencia github"), (9, "Ver errores y mejoras", "github issues lista"),
 ];
 
 impl Grifo {
@@ -89,6 +92,7 @@ impl Grifo {
                 5 => self.s_datos(ui),
                 6 => self.s_acerca(ui),
                 8 => donate_card(ui),
+                9 => self.s_ayuda(ui),
                 _ => self.s_actualizaciones(ui, &mut s),
             }
             if s != self.settings { core().update_settings(s); }
@@ -243,11 +247,11 @@ impl Grifo {
                     ui.vertical(|ui| {
                         kit::semi(ui, format!("Grifo {VERSION}"), 18.0, tk.foreground);
                         kit::label(ui, "Control de ancho de banda por aplicación para Windows. Gratis y de código abierto (MIT).", th::XS, tk.muted_fg);
-                        kit::label(ui, "© Kevin Vazquez · github.com/kevxxoo/grifo", th::XS, tk.muted_fg);
+                        kit::label(ui, "© Kevin Vazquez · github.com/kxxqva/grifo", th::XS, tk.muted_fg);
                     });
                 });
             });
-            rows.row("Código fuente", "github.com/kevxxoo/grifo", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kevxxoo/grifo"); } });
+            rows.row("Código fuente", "github.com/kxxqva/grifo", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kxxqva/grifo"); } });
         });
         kit::section(ui, "Licencias", |rows| {
             rows.note("El diseño (paleta clara y oscura, escala de espacios, radios, alturas de fila, sombras, tiempos y curvas de animación, estructura de ajustes, paleta de comandos y menús) está portado de Glint, de Shadi Sadi (shadijhade), bajo licencia MIT.");
@@ -258,6 +262,23 @@ impl Grifo {
             rows.note("Interfaz hecha con egui/eframe (MIT/Apache-2.0). Fuente Segoe UI de Windows, leída del sistema (no se incluye).");
         });
         donate_card(ui);
+    }
+
+
+    fn s_ayuda(&mut self, ui: &mut Ui) {
+        let ver = VERSION;
+        let bug = format!("https://github.com/kxxqva/grifo/issues/new?template=error.yml&title=%5BError%5D%20&version={ver}");
+        let idea = "https://github.com/kxxqva/grifo/issues/new?template=mejora.yml&title=%5BMejora%5D%20".to_string();
+        kit::section(ui, "GitHub", |rows| {
+            rows.note("Se abre GitHub en tu navegador. Grifo no envía nada por ti: tú escribes el reporte y tú decides si lo publicas. Sin telemetría.");
+            rows.row("Reportar un error", "Plantilla lista con tu versión de Grifo", |ui| { if kit::button(ui, Btn::Primary, Some(Icon::Warning), "Reportar").clicked() { system::open_url(&bug); } });
+            rows.row("Sugerir una mejora", "Una idea para que Grifo sea mejor", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::Plus), "Sugerir").clicked() { system::open_url(&idea); } });
+            rows.row("Ver errores y mejoras", "Lo que la gente ya reportó en GitHub", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::List), "Ver").clicked() { system::open_url("https://github.com/kxxqva/grifo/issues"); } });
+        });
+        kit::section(ui, "Antes de reportar", |rows| {
+            rows.note("Cuenta qué pasó, qué esperabas y los pasos para repetirlo. Una captura de pantalla ayuda muchísimo. No pegues contraseñas ni datos personales.");
+            rows.row("Tu versión", &format!("Grifo {ver}"), |_| {});
+        });
     }
 
     fn s_actualizaciones(&mut self, ui: &mut Ui, s: &mut store::Settings) {
@@ -294,7 +315,7 @@ impl Grifo {
         });
         kit::section(ui, "", |rows| {
             rows.switch_row("Comprobar al abrir", "Consulta las versiones publicadas en GitHub", &mut s.check_updates);
-            rows.row("Todas las versiones", "github.com/kevxxoo/grifo/releases", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kevxxoo/grifo/releases"); } });
+            rows.row("Todas las versiones", "github.com/kxxqva/grifo/releases", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kxxqva/grifo/releases"); } });
         });
         if check { self.start_update_check(); }
         let _ = (tk, backend::UPDATE_REPO);

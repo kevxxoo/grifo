@@ -47,3 +47,12 @@ jobs:
           files: |
             dist/Grifo-*-instalador.exe
             dist/Grifo-*-portable.zip
+
+
+      - name: Subir artefacto de prueba
+        uses: actions/upload-artifact@v4
+        with:
+          name: Grifo-${{ steps.ver.outputs.version }}
+          path: |
+            dist/Grifo-*-instalador.exe
+            dist/Grifo-*-portable.zip
