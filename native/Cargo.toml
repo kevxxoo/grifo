@@ -1,6 +1,6 @@
 [package]
 name="grifo"
-version="1.4.1"
+version="1.4.2"
 edition="2024"
 rust-version="1.95"
 description="Grifo - control de ancho de banda por aplicacion para Windows, Rust nativo"

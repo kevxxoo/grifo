@@ -20,6 +20,7 @@ SetCompressor /SOLID lzma
 InstProgressFlags smooth colored
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
 ; Icono de Kevin en el instalador y desinstalador (MUI pisa el Icon simple si no se define MUI_ICON)
 !define MUI_ICON "..\assets\logo-grifo.ico"
@@ -61,6 +62,23 @@ Function GuiInit
 FunctionEnd
 
 Function .onInit
+  ; Detectar instalacion previa de Grifo y actualizar ENCIMA, sin desinstalar.
+  ; La 1.3.0 no escribia InstallLocation: se busca tambien por UninstallString
+  ; y por la carpeta por defecto, en HKCU y HKLM.
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "InstallLocation"
+  StrCmp $0 "" 0 detectada
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "InstallLocation"
+  StrCmp $0 "" 0 detectada
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "UninstallString"
+  StrCmp $0 "" buscar_carpeta
+  ${GetParent} $0 $0
+  StrCmp $0 "" buscar_carpeta detectada
+  buscar_carpeta:
+  IfFileExists "$LOCALAPPDATA\Grifo\Grifo.exe" 0 fin_detectar
+  StrCpy $0 "$LOCALAPPDATA\Grifo"
+  detectada:
+  StrCpy $INSTDIR $0
+  fin_detectar:
   ; Cerrar Grifo en ejecucion para reemplazar el .exe en la misma carpeta
   nsExec::ExecToLog 'taskkill /IM Grifo.exe /F'
   Sleep 600
@@ -68,9 +86,19 @@ FunctionEnd
 
 Section "Grifo" SecMain
   SetOutPath "$INSTDIR"
-  ; Los ajustes/reglas viven en %USERPROFILE%\.grifo y no se tocan al actualizar
-  File "Grifo-portable.exe"
-  Rename "$INSTDIR\Grifo-portable.exe" "$INSTDIR\Grifo.exe"
+  ; Los ajustes/reglas viven en %USERPROFILE%\.grifo y no se tocan al actualizar.
+  ; OJO: Rename de NSIS NO sobrescribe si el destino existe (ese era el fallo:
+  ; la vieja Grifo.exe quedaba intacta). Se aparta la vieja (renombrar un .exe
+  ; en ejecucion si se permite) y se escribe la nueva encima con /oname.
+  nsExec::ExecToLog 'taskkill /IM Grifo.exe /F'
+  Sleep 400
+  Delete "$INSTDIR\Grifo.exe.old"
+  IfFileExists "$INSTDIR\Grifo.exe" 0 escribir_nueva
+  Rename "$INSTDIR\Grifo.exe" "$INSTDIR\Grifo.exe.old"
+  escribir_nueva:
+  File /oname=Grifo.exe "Grifo-portable.exe"
+  Delete /REBOOTOK "$INSTDIR\Grifo.exe.old"
+  Delete "$INSTDIR\Grifo-portable.exe"
   CreateShortcut "$DESKTOP\Grifo.lnk" "$INSTDIR\Grifo.exe" "" "$INSTDIR\Grifo.exe" 0
   CreateDirectory "$SMPROGRAMS\Grifo"
   CreateShortcut "$SMPROGRAMS\Grifo\Grifo.lnk" "$INSTDIR\Grifo.exe" "" "$INSTDIR\Grifo.exe" 0
