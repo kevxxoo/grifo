@@ -31,10 +31,15 @@ use std::time::{Duration, Instant};
 pub static CTX: OnceLock<egui::Context> = OnceLock::new();
 const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo-grifo.png");
 fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.to_rgba8();
-    let img = image::imageops::resize(&img, 128, 128, image::imageops::FilterType::Triangle);
-    let (w, h) = img.dimensions();
-    Some((w, h, img.into_raw()))
+    // Una sola decodificación por proceso: se usa para el icono de ventana y
+    // para la textura de la barra lateral; repetirla frenaba el arranque.
+    static CACHE: OnceLock<Option<(u32, u32, Vec<u8>)>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let img = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.to_rgba8();
+        let img = image::imageops::resize(&img, 128, 128, image::imageops::FilterType::Triangle);
+        let (w, h) = img.dimensions();
+        Some((w, h, img.into_raw()))
+    }).clone()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -755,5 +760,5 @@ fn main() -> eframe::Result {
             .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
         ..Default::default()
     };
-    eframe::run_native("Grifo", options, Box::new(|cc| { let _ = CTX.set(cc.egui_ctx.clone()); Ok(Box::new(Grifo::new())) }))
+    eframe::run_native("Grifo", options, Box::new(|cc| { let _ = CTX.set(cc.egui_ctx.clone()); th::install_fonts(&cc.egui_ctx); let mut g = Grifo::new(); g.fonts_ready = true; Ok(Box::new(g)) }))
 }
