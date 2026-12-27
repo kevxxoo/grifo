@@ -1,5 +1,9 @@
 # Grifo
 
+[![Descargar Grifo para Windows](https://img.shields.io/badge/%E2%AC%87_Descargar_Grifo_para_Windows-0ea5e9?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/kxxqva/grifo/releases/latest)
+
+**[⬇ Descargar Grifo para Windows](https://github.com/kxxqva/grifo/releases/latest)** · [Todas las versiones](https://github.com/kxxqva/grifo/releases)
+
 Control de ancho de banda por aplicación para Windows, gratis y de código
 abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 
