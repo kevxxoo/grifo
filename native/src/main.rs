@@ -1,759 +1,538 @@
-//! Grifo — control de ancho de banda por aplicación para Windows, Rust nativo (egui/eframe, GPU).
-//! Interfaz con el lenguaje visual de Glint (MIT, github.com/shadijhade/glint): tokens en `theme`,
-//! controles en `kit`, iconos de línea en `icons`. Backend real en `backend` (PowerShell, ETW, QoS,
-//! firewall) y motor en `core` (estadísticas, cuotas, horarios, bloqueador; sigue en la bandeja).
+//! Grifo — control de ancho de banda por aplicación para Windows, Rust nativo sobre GPUI.
+//! Visual de Glint (MIT, github.com/shadijhade/glint): tokens de glint-kit (paletas, radios,
+//! espaciados, motion) adaptados con acento azul agua; sin marca ni assets de Glint (ver NOTICE).
+//! Backend real en `backend` (PowerShell, ETW, QoS, firewall) y motor en `core`.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-#![cfg_attr(not(windows), allow(dead_code))]
+
 mod backend;
 mod core;
-mod icons;
-mod kit;
-mod pages;
-mod settings_page;
 mod store;
 mod system;
-mod theme;
-#[cfg(test)]
-mod tests;
 
-use crate::backend::{AppRow, Snapshot};
-use crate::core::{core, Notice};
-use crate::icons::Icon;
-use crate::store::{DayStats, Filter, KnownApps, Quota, Quotas, Rule, Rules, Settings};
-use crate::theme::{self as th, alpha, sp, t};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Vec2};
-use std::collections::HashMap;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex, Theme, ThemeMode, TitleBar};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    div, hsla, px, rems, rgb, size, App, Bounds, Context, Div, FontWeight, Hsla, IntoElement,
+    Render, ScrollHandle, Stateful, Window, WindowBounds, WindowOptions,
+};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
 
-pub static CTX: OnceLock<egui::Context> = OnceLock::new();
-const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo-grifo.png");
-fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
-    let img = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.to_rgba8();
-    let img = image::imageops::resize(&img, 128, 128, image::imageops::FilterType::Triangle);
-    let (w, h) = img.dimensions();
-    Some((w, h, img.into_raw()))
-}
+pub fn wake() {}
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Page { Actividad, Filtros, Aplicaciones, Redes, Reglas, Bloqueador, Prioridades, Cuotas, Estadisticas, Historial, Ajustes, Actualizaciones }
-impl Page {
-    pub const ALL: [Page; 12] = [Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes, Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas, Page::Estadisticas, Page::Historial, Page::Ajustes, Page::Actualizaciones];
-    pub fn title(self) -> &'static str {
-        match self { Page::Actividad => "Actividad", Page::Filtros => "Filtros", Page::Aplicaciones => "Aplicaciones", Page::Redes => "Redes", Page::Reglas => "Reglas",
-            Page::Bloqueador => "Bloqueador", Page::Prioridades => "Prioridades", Page::Cuotas => "Cuotas", Page::Estadisticas => "Estadísticas", Page::Historial => "Historial",
-            Page::Ajustes => "Ajustes", Page::Actualizaciones => "Actualizaciones" }
-    }
-    pub fn about(self) -> &'static str {
-        match self {
-            Page::Actividad => "Velocidad en vivo de cada aplicación, con sus límites y bloqueos",
-            Page::Filtros => "Vistas guardadas por nombre, ruta, IP, puerto o zona",
-            Page::Aplicaciones => "Todas las aplicaciones que Grifo ha visto, con sus reglas",
-            Page::Redes => "Tráfico de Internet y de la red local por separado",
-            Page::Reglas => "Límite, bloqueo y prioridad por aplicación, con horario",
-            Page::Bloqueador => "Qué pasa cuando una aplicación nueva quiere conectarse",
-            Page::Prioridades => "Marcas DSCP para que el tráfico importante pase primero",
-            Page::Cuotas => "Al llegar a un consumo, limitar, bloquear o avisar",
-            Page::Estadisticas => "Consumo por hora, por día y por aplicación",
-            Page::Historial => "Conexiones nuevas de cada día y qué se permitió o bloqueó",
-            Page::Ajustes => "Aspecto, arranque, bandeja, servicio y datos",
-            Page::Actualizaciones => "Versión instalada y novedades",
+const PAGES: [&str; 12] = [
+    "Actividad", "Filtros", "Aplicaciones", "Redes", "Reglas", "Bloqueador", "Prioridades",
+    "Cuotas", "Estadísticas", "Historial", "Ajustes", "Actualizaciones",
+];
+const GROUPS: [(&str, &[usize]); 3] = [
+    ("Tráfico", &[0, 1, 2, 3]),
+    ("Control", &[4, 5, 6, 7]),
+    ("Registro", &[8, 9]),
+];
+const ACCENTS: [(u32, &str); 7] = [
+    (0x0ea5e9, "Agua"), (0xec4899, "Rosa"), (0x10b981, "Esmeralda"), (0x8b5cf6, "Violeta"),
+    (0xf59e0b, "Ámbar"), (0xf87171, "Coral"), (0x0078d4, "Windows"),
+];
+const DONATE_ADDR: &str = "0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073";
+
+fn hsl(h: f32, s: f32, l: f32) -> Hsla { hsla(h / 360., s / 100., l / 100., 1.) }
+
+fn apply_theme(dark: bool, accent: usize, cx: &mut App) {
+    Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    let acc = rgb(ACCENTS[accent.min(6)].0);
+    Theme::update(cx, |theme| {
+        let c = &mut theme.colors;
+        if dark {
+            c.background = hsl(240., 6., 11.); c.foreground = hsl(240., 9., 95.5);
+            c.popover = hsl(240., 6., 15.); c.border = hsl(240., 5., 18.);
+            c.muted = hsl(240., 5., 16.5); c.muted_foreground = hsl(240., 5., 64.5);
+            c.title_bar = hsl(240., 7., 7.5); c.sidebar = hsl(240., 7., 7.5);
+            c.primary_foreground = hsl(240., 10., 6.);
+        } else {
+            c.background = hsl(0., 0., 100.); c.foreground = hsl(240., 10., 10.);
+            c.popover = hsl(0., 0., 100.); c.border = hsl(240., 6., 90.);
+            c.muted = hsl(240., 6., 95.); c.muted_foreground = hsl(240., 4., 40.);
+            c.title_bar = hsl(240., 6., 95.6); c.sidebar = hsl(240., 6., 95.6);
+            c.primary_foreground = hsl(0., 0., 100.);
         }
-    }
-    pub fn icon(self) -> Icon {
-        match self { Page::Actividad => Icon::Activity, Page::Filtros => Icon::Filter, Page::Aplicaciones => Icon::Apps, Page::Redes => Icon::Globe, Page::Reglas => Icon::List,
-            Page::Bloqueador => Icon::Ban, Page::Prioridades => Icon::Bars, Page::Cuotas => Icon::Gauge, Page::Estadisticas => Icon::Chart, Page::Historial => Icon::Clock,
-            Page::Ajustes => Icon::Gear, Page::Actualizaciones => Icon::Download }
-    }
-    pub fn shortcut(self) -> &'static str {
-        match self { Page::Actividad => "Ctrl+1", Page::Filtros => "Ctrl+2", Page::Aplicaciones => "Ctrl+3", Page::Redes => "Ctrl+4", Page::Reglas => "Ctrl+5", Page::Bloqueador => "Ctrl+6",
-            Page::Prioridades => "Ctrl+7", Page::Cuotas => "Ctrl+8", Page::Estadisticas => "Ctrl+9", Page::Ajustes => "Ctrl+,", _ => "" }
-    }
+        c.primary = acc.into(); c.ring = acc.into();
+        theme.font_family = "Segoe UI Variable Text".into();
+        theme.mono_font_family = "Cascadia Mono".into();
+        theme.font_size = px(16.); theme.radius = px(6.); theme.radius_lg = px(12.);
+        theme.shadow = true;
+    });
 }
 
-#[derive(Clone, PartialEq)]
-pub enum Pick { Rule, Quota, Priority(String) }
 #[derive(Clone)]
-pub enum Dialog { Rule(Rule, bool), Quota(Quota, bool), Filter(Filter, Option<usize>), Pick(Pick, String), Confirm(String, String, ConfirmAct), Ask(String, String) }
-#[derive(Clone, PartialEq)]
-pub enum ConfirmAct { DeleteRule(String), DeleteQuota(String), ClearStats }
-
-pub struct PaletteState { pub query: String, pub sel: usize, pub opened: Instant }
-
-pub struct Grifo {
-    pub page: Page, pub back: Vec<Page>, pub fwd: Vec<Page>, pub page_since: Instant,
-    pub settings: Settings, pub snap: Snapshot, pub rules: Rules, pub quotas: Quotas, pub known: KnownApps, pub today: DayStats,
-    pub ring: Vec<(u64, u64)>, pub app_ring: Vec<(u64, u64)>, pub notices: Vec<Notice>, pub pending: Vec<(String, String)>,
-    pub selected: String, pub filter: usize, pub search: String,
-    pub dialog: Option<Dialog>, pub palette: Option<PaletteState>,
-    pub settings_page: usize, pub settings_search: String,
-    pub stats_period: usize, pub stats_cache: Option<(usize, Instant, Vec<DayStats>)>,
-    pub hist_day: i64, pub hist_zone: usize, pub hist_search: String, pub hist_cache: Option<(String, Instant, Vec<store::HistEntry>)>,
-    pub apps_search: String,
-    pub update_text: String, pub update_url: Option<String>, pub update_rx: Option<Receiver<(String, Option<String>)>>,
-    pub icons: HashMap<String, Option<egui::TextureHandle>>, pub logo: Option<egui::TextureHandle>,
-    pub started: Instant, pub autostart_real: Option<bool>, pub sys_light: Option<bool>, pub last_sys_check: Instant,
-    pub fonts_ready: bool, pub demo_seen: bool, pub snoozed: Vec<String>, pub expanded: std::collections::HashSet<String>,
+struct Pal { bg: Hsla, fg: Hsla, muted: Hsla, muted_fg: Hsla, border: Hsla, pop: Hsla, primary: Hsla, sidebar: Hsla }
+impl Pal {
+    fn of(cx: &App) -> Self {
+        let c = &Theme::global(cx).colors;
+        Self { bg: c.background, fg: c.foreground, muted: c.muted, muted_fg: c.muted_foreground,
+               border: c.border, pop: c.popover, primary: c.primary, sidebar: c.sidebar }
+    }
 }
 
-impl Grifo {
-    pub fn new() -> Self {
-        let settings = core().settings.clone();
-        Self { page: Page::Actividad, back: Vec::new(), fwd: Vec::new(), page_since: Instant::now(),
-            settings, snap: Snapshot::default(), rules: Rules::new(), quotas: Quotas::new(), known: KnownApps::new(), today: DayStats::default(),
-            ring: Vec::new(), app_ring: Vec::new(), notices: Vec::new(), pending: Vec::new(),
-            selected: String::new(), filter: 0, search: String::new(), dialog: None, palette: None,
-            settings_page: 0, settings_search: String::new(), stats_period: 0, stats_cache: None,
-            hist_day: 0, hist_zone: 0, hist_search: String::new(), hist_cache: None, apps_search: String::new(),
-            update_text: "Sin comprobar todavía.".into(), update_url: None, update_rx: None,
-            icons: HashMap::new(), logo: None, started: Instant::now(), autostart_real: None, sys_light: system::system_light(),
-            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, snoozed: Vec::new(), expanded: Default::default() }
+fn card(p: &Pal) -> Div {
+    div().rounded(px(8.)).border_1().border_color(p.border).bg(p.pop).p(rems(1.))
+}
+fn title(p: &Pal, t: &str) -> Div {
+    div().text_size(rems(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(p.fg).child(t.to_string())
+}
+fn sub(p: &Pal, t: String) -> Div {
+    div().text_size(rems(0.8125)).text_color(p.muted_fg).child(t)
+}
+fn pill(p: &Pal, t: String, on: bool) -> Div {
+    div().px(rems(0.625)).py(rems(0.1875)).rounded_full().text_size(rems(0.75))
+        .bg(if on { p.primary.opacity(0.16) } else { p.muted })
+        .text_color(if on { p.primary } else { p.muted_fg }).child(t)
+}
+fn row_line(p: &Pal) -> Div { div().h(px(1.)).w_full().bg(p.border.opacity(0.6)) }
+
+struct GrifoView {
+    page: usize,
+    scroll: ScrollHandle,
+    dark: bool,
+    update_text: String,
+    update_url: Option<String>,
+    update_rx: Option<Receiver<(String, Option<String>)>>,
+    checked_once: bool,
+}
+
+impl GrifoView {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let (theme, accent) = { let c = core::core(); (c.settings.theme, c.settings.accent) };
+        let dark = match theme { 0 => false, 1 => true, _ => system::system_light().map(|l| !l).unwrap_or(true) };
+        apply_theme(dark, accent, cx);
+        cx.spawn(async move |weak, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(1000)).await;
+            if weak.update(cx, |_, cx| cx.notify()).is_err() { break; }
+        }).detach();
+        Self { page: 0, scroll: ScrollHandle::new(), dark,
+               update_text: "Sin comprobar todavía.".into(), update_url: None,
+               update_rx: None, checked_once: false }
     }
-    pub fn go(&mut self, p: Page) {
-        if p == self.page { return; }
-        self.back.push(self.page);
-        if self.back.len() > 50 { self.back.remove(0); }
-        self.fwd.clear();
-        self.page = p;
-        self.page_since = Instant::now();
-        if p == Page::Actualizaciones { self.settings_page = settings_page::UPDATES; }
-        if p == Page::Ajustes && self.settings_page == settings_page::UPDATES { self.settings_page = 0; }
-    }
-    fn go_back(&mut self) { if let Some(p) = self.back.pop() { self.fwd.push(self.page); self.page = p; self.page_since = Instant::now(); } }
-    fn go_fwd(&mut self) { if let Some(p) = self.fwd.pop() { self.back.push(self.page); self.page = p; self.page_since = Instant::now(); } }
-    pub fn start_update_check(&mut self) {
-        let (tx, rx) = std::sync::mpsc::channel();
+    fn start_update_check(&mut self) {
+        if self.update_rx.is_some() { return; }
+        let (tx, rx) = channel();
         self.update_rx = Some(rx);
         self.update_text = "Comprobando…".into();
         std::thread::spawn(move || { let _ = tx.send(backend::check_update()); });
     }
-    /// Copia el estado del motor para pintar este fotograma.
-    fn sync(&mut self) {
-        let c = core();
-        self.settings = c.settings.clone();
-        self.snap = c.snap.clone();
-        self.rules = c.rules.clone();
-        self.quotas = c.quotas.clone();
-        self.known = c.known.clone();
-        self.today = c.today.clone();
-        self.ring = c.ring.iter().copied().collect();
-        self.app_ring = c.app_ring.get(&self.selected).map(|r| r.iter().copied().collect()).unwrap_or_default();
-        self.notices = c.notices.iter().filter(|n| n.at.elapsed() < Duration::from_secs(7)).cloned().collect();
-        self.pending = c.pending.clone();
+    fn nav_row(&self, p: &Pal, idx: usize, badge: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.page == idx;
+        h_flex().id(format!("nav-{idx}")).w_full().h(px(30.)).px(rems(0.625)).gap(rems(0.5))
+            .rounded(px(6.)).cursor_pointer()
+            .when(active, |d| d.bg(p.primary.opacity(0.14)))
+            .hover(|s| s.bg(p.muted_fg.opacity(0.08)))
+            .on_click(cx.listener(move |this, _, _, cx| { this.page = idx; cx.notify(); }))
+            .child(div().size(px(7.)).rounded_full().bg(if active { p.primary } else { p.border }))
+            .child(div().flex_1().text_size(rems(0.875))
+                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .child(PAGES[idx]))
+            .when_some(badge, |d, b| d.child(pill(p, b, true)))
     }
-    pub fn rule_for(&self, a: &AppRow) -> Rule {
-        self.rules.get(&a.path).cloned().unwrap_or_else(|| Rule { app: a.name.clone(), path: a.path.clone(), ..Default::default() })
+    fn switch(&self, p: &Pal, id: &str, label: &str, on: bool,
+              f: impl Fn(&mut store::Settings) + 'static, cx: &mut Context<Self>) -> Div {
+        let f = std::rc::Rc::new(f);
+        h_flex().w_full().py(rems(0.375)).gap(rems(0.75))
+            .child(div().flex_1().text_size(rems(0.875)).child(label.to_string()))
+            .child(div().id(id.to_string()).w(px(40.)).h(px(22.)).rounded_full().cursor_pointer()
+                .bg(if on { p.primary } else { p.muted })
+                .child(div().size(px(18.)).mt(px(2.)).rounded_full().bg(rgb(0xffffff))
+                    .ml(if on { px(20.) } else { px(2.) }))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let mut c = core::core(); f(&mut c.settings);
+                    let s = c.settings.clone(); c.update_settings(s); drop(c); cx.notify();
+                })))
     }
-    pub fn rule_for_path(&self, path: &str, name: &str) -> Rule {
-        self.rules.get(path).cloned().unwrap_or_else(|| Rule { app: name.to_string(), path: path.to_string(), ..Default::default() })
+    fn btn(&self, p: &Pal, id: &str, label: &str, primary: bool,
+           f: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+        div().id(id.to_string()).px(rems(0.875)).py(rems(0.4375)).rounded(px(6.)).cursor_pointer()
+            .text_size(rems(0.875)).font_weight(FontWeight::SEMIBOLD)
+            .bg(if primary { p.primary } else { p.muted })
+            .text_color(if primary { hsl(0.,0.,100.) } else { p.fg })
+            .hover(|s| s.opacity(0.88))
+            .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+            .child(label.to_string())
     }
-    pub fn save_rule(&mut self, r: Rule) {
-        if r.path.is_empty() { core().notify("Esta app no tiene ruta de ejecutable: no se le pueden poner reglas.", true); return; }
-        let mut c = core();
-        if r.is_empty() && !r.sched_on { c.remove_rule(&r.path); } else { c.set_rule(r); }
-    }
-    pub fn toggle_block(&mut self, a: &AppRow) {
-        let mut r = self.rule_for(a);
-        r.blocked = !r.blocked;
-        let allow = !r.blocked;
-        self.save_rule(r);
-        // Si el bloqueador la tenía denegada o pendiente, permitirla también ahí
-        if allow && self.known.get(&a.path).map(|k| k.decision != 0).unwrap_or(false) { core().decide(&a.path, true); }
-    }
-    pub fn hide(&mut self, path: &str, hide: bool) {
-        let mut s = self.settings.clone();
-        s.hidden.retain(|p| p != path);
-        if hide { s.hidden.push(path.to_string()); }
-        core().update_settings(s);
-    }
-    pub fn units(&self) -> usize { self.settings.units }
-    pub fn today_bytes(&self, path: &str) -> u64 { self.today.apps.get(path).map(|a| a.rx + a.tx).unwrap_or(0) }
 }
 
-#[cfg(windows)]
-fn extract_icon_rgba(path: &str) -> Option<(usize, usize, Vec<u8>)> {
-    use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
-    if path.is_empty() { return None; }
-    unsafe {
-        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        // Primero el icono de 48 px del propio .exe (nítido en pantallas con escala); si no, el del shell.
-        let mut h: HICON = std::ptr::null_mut();
-        let mut id = 0u32;
-        let n = PrivateExtractIconsW(wide.as_ptr(), 0, 48, 48, &mut h, &mut id, 1, 0);
-        if n == 0 || n == u32::MAX || h.is_null() {
-            let mut sfi: SHFILEINFOW = std::mem::zeroed();
-            let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
-            if r == 0 || sfi.hIcon.is_null() { return None; }
-            h = sfi.hIcon;
-        }
-        let out = hicon_rgba(h);
-        DestroyIcon(h);
-        out
-    }
-}
-#[cfg(windows)]
-unsafe fn hicon_rgba(h: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<(usize, usize, Vec<u8>)> {
-    use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
-    let mut info: ICONINFO = std::mem::zeroed();
-    if GetIconInfo(h, &mut info) == 0 { return None; }
-    let free = |info: &ICONINFO| { if !info.hbmColor.is_null() { DeleteObject(info.hbmColor as _); } if !info.hbmMask.is_null() { DeleteObject(info.hbmMask as _); } };
-    if info.hbmColor.is_null() { free(&info); return None; }
-    let mut bmp: BITMAP = std::mem::zeroed();
-    GetObjectW(info.hbmColor as _, std::mem::size_of::<BITMAP>() as i32, &mut bmp as *mut _ as _);
-    let (w, hh) = (bmp.bmWidth.max(1) as usize, bmp.bmHeight.max(1) as usize);
-    let dc = CreateCompatibleDC(std::ptr::null_mut());
-    let mut bi: BITMAPINFO = std::mem::zeroed();
-    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bi.bmiHeader.biWidth = w as i32;
-    bi.bmiHeader.biHeight = -(hh as i32);
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    let mut pixels = vec![0u8; w * hh * 4];
-    let got = GetDIBits(dc, info.hbmColor, 0, hh as u32, pixels.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
-    // Iconos antiguos sin alfa: la máscara dice qué píxeles son transparentes.
-    let any_alpha = pixels.iter().skip(3).step_by(4).any(|a| *a != 0);
-    let mut mask = vec![0u8; w * hh * 4];
-    let have_mask = !any_alpha && !info.hbmMask.is_null() && GetDIBits(dc, info.hbmMask, 0, hh as u32, mask.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) != 0;
-    DeleteDC(dc);
-    free(&info);
-    if got == 0 { return None; }
-    for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
-        px.swap(0, 2);
-        if !any_alpha { px[3] = if have_mask && mask[i * 4] != 0 { 0 } else { 255 }; }
-    }
-    Some((w, hh, pixels))
-}
-#[cfg(not(windows))]
-fn extract_icon_rgba(_path: &str) -> Option<(usize, usize, Vec<u8>)> { None }
-
-pub fn color_for(n: &str) -> Color32 {
-    const C: [(u8, u8, u8); 8] = [(14, 165, 233), (139, 92, 246), (6, 182, 212), (245, 158, 11), (16, 185, 129), (96, 165, 250), (251, 146, 60), (232, 121, 249)];
-    let c = C[n.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % 8];
-    Color32::from_rgb(c.0, c.1, c.2)
-}
-pub fn paint_icon(ui: &egui::Ui, rect: Rect, name: &str, tex: Option<&egui::TextureHandle>) {
-    if let Some(tex) = tex {
-        ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    } else {
-        generic_app_icon(ui.painter(), rect, name);
-    }
-}
-/// Icono genérico cuando el .exe no da el suyo: ventana de aplicación (o engranaje para procesos del sistema),
-/// dibujado con vectores como los iconos de Windows, nunca una letra.
-pub fn generic_app_icon(p: &egui::Painter, rect: Rect, name: &str) {
-    let tk = t();
-    let sys = matches!(name.to_lowercase().as_str(), "sistema" | "system" | "svchost" | "idle" | "services" | "lsass" | "wininit" | "csrss");
-    let base = if sys { Color32::from_rgb(100, 116, 139) } else { Color32::from_rgb(59, 130, 246) };
-    let r = rect.shrink(rect.width() * 0.04);
-    p.rect_filled(r, r.width() * 0.22, th::mix(base, Color32::BLACK, 0.15));
-    p.rect_filled(Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + r.height() * 0.5)), egui::Rounding { nw: r.width() * 0.22, ne: r.width() * 0.22, sw: 0.0, se: 0.0 }, alpha(Color32::WHITE, 0.10));
-    let inner = Rect::from_center_size(r.center(), r.size() * 0.62);
-    icons::paint(p, inner, if sys { Icon::Gear } else { Icon::AppWindow }, Color32::WHITE);
-    let _ = tk;
-}
-#[allow(dead_code)]
-pub fn initials(n: &str) -> String { n.chars().filter(|c| c.is_alphanumeric()).take(1).collect::<String>().to_uppercase() }
-
-impl Grifo {
-    pub fn app_texture(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
-        if let Some(t) = self.icons.get(path) { return t.clone(); }
-        let tex = extract_icon_rgba(path).map(|(w, h, rgba)| ctx.load_texture(format!("icon-{path}"), egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba), egui::TextureOptions::LINEAR));
-        self.icons.insert(path.to_string(), tex.clone());
-        tex
-    }
-    /// Icono de la app (del .exe) o un mosaico con su inicial.
-    pub fn paint_app_icon(&mut self, ui: &egui::Ui, rect: Rect, name: &str, path: &str) {
-        if let Some(tex) = self.app_texture(ui.ctx(), path) {
-            ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        } else {
-            generic_app_icon(ui.painter(), rect, name);
-        }
-    }
-    pub fn textures(&mut self, ctx: &egui::Context, paths: impl Iterator<Item = String>) -> HashMap<String, Option<egui::TextureHandle>> {
-        paths.map(|p| { let t = self.app_texture(ctx, &p); (p, t) }).collect()
-    }
-    pub fn app_icon(&mut self, ui: &mut egui::Ui, size: f32, name: &str, path: &str) {
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-        self.paint_app_icon(ui, r, name, path);
-    }
-
-    // =================== Fotograma ===================
-    pub fn frame(&mut self, ctx: &egui::Context) {
-        // Las fuentes nuevas valen desde el fotograma siguiente: el primero no pinta nada.
-        if !self.fonts_ready { th::install_fonts(ctx); self.fonts_ready = true; ctx.request_repaint(); return; }
-        if self.logo.is_none() {
-            if let Some((w, h, rgba)) = decode_logo() {
-                self.logo = Some(ctx.load_texture("grifo-logo", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
+impl Render for GrifoView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(rx) = &self.update_rx {
+            if let Ok((text, url)) = rx.try_recv() {
+                self.update_text = text; self.update_url = url; self.update_rx = None;
             }
         }
-        self.sync();
-        if self.selected.is_empty() { if let Some(a) = self.snap.apps.first() { self.selected = a.path.clone(); } }
-        // Tema: claro / oscuro / sistema (se vuelve a leer cada 20 s)
-        if self.last_sys_check.elapsed() > Duration::from_secs(20) { self.sys_light = system::system_light(); self.last_sys_check = Instant::now(); }
-        let sys = ctx.system_theme().map(|t| t == egui::Theme::Light).or(self.sys_light).unwrap_or(false);
-        th::set_light(match self.settings.theme { 0 => true, 1 => false, _ => sys });
-        th::set_accent(self.settings.accent);
-        th::set_motion(self.settings.motion);
-        th::set_compact(self.settings.compact);
-        th::apply_style(ctx);
-        // Actualizaciones
-        if let Some(rx) = &self.update_rx { if let Ok((t, u)) = rx.try_recv() { self.update_text = t; self.update_url = u; self.update_rx = None; } }
-        if self.settings.check_updates && self.update_rx.is_none() && self.update_text == "Sin comprobar todavía." && self.started.elapsed() > Duration::from_millis(1500) { self.start_update_check(); }
-        if self.autostart_real.is_none() && self.started.elapsed() > Duration::from_millis(800) {
-            let real = system::autostart_enabled();
-            self.autostart_real = Some(real);
-            if real != self.settings.autostart && cfg!(windows) { let mut s = self.settings.clone(); s.autostart = real; core().update_settings(s); }
+        if !self.checked_once {
+            self.checked_once = true;
+            if core::core().settings.check_updates { self.start_update_check(); }
         }
-        // Bandeja
-        if core::SHOW_REQ.swap(false, Ordering::Relaxed) { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true)); ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
-        if ctx.input(|i| i.viewport().close_requested()) && self.settings.close_to_tray && cfg!(windows) && !core::EXIT_REQ.load(Ordering::Relaxed) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            core().save_runtime();
-        }
-        self.shortcuts(ctx);
-        if self.dialog.is_none() { if let Some((p, n)) = self.pending.iter().find(|(p, _)| !self.snoozed.contains(p)).cloned() { self.dialog = Some(Dialog::Ask(p, n)); } }
-        ctx.request_repaint_after(Duration::from_millis(500));
-
-        self.rail(ctx);
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(t().chrome)).show(ctx, |ui| {
-            self.header(ui);
-            let sheet = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().top() + th::HEADER_H), ui.max_rect().max);
-            let tk = t();
-            let rounding = egui::Rounding { nw: th::RADIUS_SHEET, ne: 0.0, sw: 0.0, se: 0.0 };
-            ui.painter().rect(sheet, rounding, tk.background, Stroke::new(1.0_f32, tk.border));
-            let inner = sheet.shrink2(vec2(sp(6.0), sp(4.0)));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-            child.set_clip_rect(sheet.shrink(1.0));
-            let k = th::glide((self.page_since.elapsed().as_secs_f32() / th::base().max(0.001)).min(1.0));
-            if k < 1.0 { child.set_opacity(0.35 + 0.65 * k); child.add_space((1.0 - k) * 6.0); ctx.request_repaint(); }
-            self.page_ui(&mut child);
-        });
-        self.toasts(ctx);
-        self.dialogs(ctx);
-        self.palette_ui(ctx);
-    }
-
-    fn shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers};
-        let (ck, alt_l, alt_r, comma, esc) = ctx.input_mut(|i| (
-            i.consume_key(Modifiers::COMMAND, Key::K) || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P),
-            i.consume_key(Modifiers::ALT, Key::ArrowLeft), i.consume_key(Modifiers::ALT, Key::ArrowRight),
-            i.consume_key(Modifiers::COMMAND, Key::Comma), i.key_pressed(Key::Escape)));
-        if ck { self.palette = if self.palette.is_some() { None } else { Some(PaletteState { query: String::new(), sel: 0, opened: Instant::now() }) }; }
-        if alt_l { self.go_back(); }
-        if alt_r { self.go_fwd(); }
-        if comma { self.go(Page::Ajustes); }
-        if esc && self.palette.is_some() { self.palette = None; }
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-        for (i, k) in keys.iter().enumerate() {
-            if ctx.input_mut(|inp| inp.consume_key(Modifiers::COMMAND, *k)) { self.go(Page::ALL[i]); }
-        }
-    }
-
-    // =================== Barra lateral (sidebar de Glint) ===================
-    fn rail(&mut self, ctx: &egui::Context) {
-        let tk = t();
-        egui::SidePanel::left("rail").exact_width(th::SIDEBAR_W).resizable(false).show_separator_line(false)
-            .frame(egui::Frame::none().fill(tk.chrome).inner_margin(egui::Margin { left: sp(2.5), right: sp(2.5), top: sp(3.0), bottom: sp(3.0) }))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                // Logo y nombre; la franja también arrastra la ventana
-                let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click_and_drag());
-                if resp.drag_started_by(egui::PointerButton::Primary) { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
-                let logo_r = Rect::from_min_size(pos2(head.left() + sp(1.5), head.center().y - 12.0), Vec2::splat(24.0));
-                if let Some(l) = &self.logo { ui.painter().image(l.id(), logo_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
-                ui.painter().text(pos2(logo_r.right() + sp(2.5), head.center().y - 7.0), Align2::LEFT_CENTER, "Grifo", th::semi(th::SM), tk.foreground);
-                ui.painter().text(pos2(logo_r.right() + sp(2.5), head.center().y + 8.0), Align2::LEFT_CENTER, "Control de tráfico", th::font(th::XXS), tk.muted_fg);
-                ui.add_space(sp(2.0));
-                let groups: [(&str, &[Page]); 3] = [("Tráfico", &[Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes]),
-                    ("Control", &[Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas]), ("Registro", &[Page::Estadisticas, Page::Historial])];
-                for (g, pages) in groups {
-                    ui.add_space(sp(2.5));
-                    ui.horizontal(|ui| { ui.add_space(sp(2.0)); kit::label(ui, g, th::XS, tk.muted_fg); });
-                    ui.add_space(sp(1.0));
-                    for p in pages { let badge = self.badge(*p); self.nav_row(ui, *p, &badge); }
-                }
-                // Abajo: medidor en vivo, Ajustes y Actualizaciones (como "Settings" al pie de la barra de Glint)
-                let bottom_h = 112.0 + sp(2.0) + th::NAV_ROW * 2.0 + 4.0;
-                let room = ui.available_height() - bottom_h;
-                if room > 0.0 { ui.add_space(room); }
-                self.rail_meter(ui);
-                ui.add_space(sp(2.0));
-                self.nav_row(ui, Page::Ajustes, "");
-                let badge = if self.update_url.is_some() { "1".to_string() } else { String::new() };
-                self.nav_row(ui, Page::Actualizaciones, &badge);
-            });
-    }
-    fn badge(&self, p: Page) -> String {
-        let n = match p {
-            Page::Actividad => self.snap.apps.len(),
-            Page::Reglas => self.rules.len(),
-            Page::Filtros => self.settings.filters.len(),
-            Page::Cuotas => self.quotas.len(),
-            Page::Bloqueador => self.pending.len(),
-            _ => 0,
+        let p = Pal::of(cx);
+        let (settings, snap, rules, quotas, known, today, pending, notices) = {
+            let c = core::core();
+            (c.settings.clone(), c.snap.clone(), c.rules.clone(), c.quotas.clone(),
+             c.known.clone(), c.today.clone(), c.pending.clone(),
+             c.notices.iter().rev().take(3).map(|n| (n.text.clone(), n.warn)).collect::<Vec<_>>())
         };
-        if n == 0 { String::new() } else { n.to_string() }
-    }
-    fn nav_row(&mut self, ui: &mut egui::Ui, p: Page, badge: &str) {
-        let tk = t();
-        let sel = self.page == p || (p == Page::Ajustes && self.page == Page::Ajustes);
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), th::NAV_ROW), Sense::click());
-        let base = if sel { tk.current } else { Color32::TRANSPARENT };
-        kit::hover_fill(ui, &resp, resp.id, th::RADIUS, base);
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + sp(2.0) + 8.0, rect.center().y), Vec2::splat(16.0)), p.icon(), if sel { tk.primary } else { tk.muted_fg });
-        ui.painter().text(pos2(rect.left() + sp(2.0) + 16.0 + sp(2.5), rect.center().y), Align2::LEFT_CENTER, p.title(), if sel { th::semi(th::SM) } else { th::font(th::SM) }, tk.foreground);
-        if !badge.is_empty() {
-            let warn = p == Page::Bloqueador || p == Page::Actualizaciones;
-            if warn {
-                let g = ui.painter().layout_no_wrap(badge.to_string(), th::font(th::XXS), tk.primary_fg);
-                let br = Rect::from_center_size(pos2(rect.right() - sp(2.0) - g.size().x / 2.0 - 3.0, rect.center().y), vec2(g.size().x + sp(3.0), 16.0));
-                ui.painter().rect_filled(br, th::PILL, tk.primary);
-                ui.painter().galley(br.center() - g.size() / 2.0, g, tk.primary_fg);
-            } else {
-                ui.painter().text(pos2(rect.right() - sp(2.0), rect.center().y), Align2::RIGHT_CENTER, badge, th::font(th::XS), tk.faint);
-            }
-        }
-        let resp = if p.shortcut().is_empty() { resp } else { resp.on_hover_text(format!("{}  ·  {}", p.title(), p.shortcut())) };
-        if resp.clicked() { self.go(p); }
-    }
-    fn rail_meter(&mut self, ui: &mut egui::Ui) {
-        let tk = t();
-        let w = ui.available_width();
-        egui::Frame::none().fill(if tk.dark { alpha(Color32::WHITE, 0.03) } else { alpha(Color32::WHITE, 0.6) }).rounding(th::r(th::RADIUS_LG))
-            .stroke(Stroke::new(1.0_f32, tk.border)).inner_margin(egui::Margin::same(sp(3.0))).show(ui, |ui| {
-                ui.set_width(w - sp(6.0));
-                ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = sp(1.0);
-                ui.horizontal(|ui| {
-                    icons::icon(ui, Icon::Down, 13.0, tk.dl);
-                    kit::label(ui, backend::fmt_speed(self.snap.rx_bps, self.units()), th::XS, tk.foreground);
-                    ui.add_space(sp(1.0));
-                    icons::icon(ui, Icon::Up, 13.0, tk.ul);
-                    kit::label(ui, backend::fmt_speed(self.snap.tx_bps, self.units()), th::XS, tk.foreground);
-                });
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-                let data: Vec<(u64, u64)> = self.ring.iter().rev().take(80).rev().copied().collect();
-                if data.len() > 1 {
-                    let max = data.iter().map(|d| d.0.max(d.1)).max().unwrap_or(1).max(1024) as f32 * 1.1;
-                    for (i, c) in [(0, tk.dl), (1, tk.ul)] {
-                        let pts: Vec<egui::Pos2> = data.iter().enumerate().map(|(k, d)| pos2(r.left() + k as f32 / (data.len() - 1) as f32 * r.width(), r.bottom() - (if i == 0 { d.0 } else { d.1 }) as f32 / max * r.height())).collect();
-                        ui.painter().add(egui::Shape::line(pts, Stroke::new(1.3_f32, alpha(c, 0.9))));
-                    }
-                }
-                let (txt, col) = if self.snap.demo { ("Modo demostración", tk.warning) } else if !self.snap.etw_ok { ("Sin medición por app", tk.warning) } else { ("Red real de Windows", tk.muted_fg) };
-                ui.horizontal(|ui| {
-                    let (d, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                    ui.painter().circle_filled(d.center(), 3.5, if col == tk.muted_fg { tk.success } else { col });
-                    kit::label(ui, txt, th::XXS + 0.5, tk.muted_fg);
-                });
-                });
-            });
-    }
+        let units = settings.units;
+        let badges: [Option<String>; 12] = [
+            Some(snap.apps.len().to_string()),
+            Some(settings.filters.len().to_string()), None, None,
+            Some(rules.len().to_string()),
+            if pending.is_empty() { None } else { Some(pending.len().to_string()) },
+            None, Some(quotas.len().to_string()), None, None, None,
+            self.update_url.as_ref().map(|_| "1".to_string()),
+        ];
 
-    // =================== Cabecera (barra de dirección de Glint) ===================
-    fn header(&mut self, ui: &mut egui::Ui) {
-        let tk = t();
-        let ctx = ui.ctx().clone();
-        let bar = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), th::HEADER_H));
-        let drag = ui.interact(bar, ui.id().with("titlebar"), Sense::click_and_drag());
-        if drag.drag_started_by(egui::PointerButton::Primary) { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
-        if drag.double_clicked() { let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false)); ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!m)); }
-        let mut hui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(0.0, 8.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let ui = &mut hui;
-        ui.spacing_mut().item_spacing.x = sp(1.0);
-        ui.add_space(sp(1.0));
-        ui.add_enabled_ui(!self.back.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowLeft, "Atrás (Alt+Izquierda)").clicked() { self.go_back(); } });
-        ui.add_enabled_ui(!self.fwd.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowRight, "Adelante (Alt+Derecha)").clicked() { self.go_fwd(); } });
-        ui.add_space(sp(1.0));
-        // Ventana: botones de Windows a la derecha (46 × 32)
-        let caption_w = 34.0 * 3.0 + sp(1.5);
-        let avail = ui.available_width() - caption_w - sp(2.0);
-        let search_w = 250.0f32.min(avail * 0.35);
-        let addr_w = avail - search_w - sp(2.0) - 34.0;
-        // Barra de dirección
-        let (ar, aresp) = ui.allocate_exact_size(vec2(addr_w, 32.0), Sense::click());
-        ui.painter().rect(ar, th::RADIUS_FIELD, tk.field, Stroke::new(1.0_f32, if aresp.hovered() { tk.input } else { tk.border }));
-        let mut x = ar.left() + sp(2.5);
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, ar.center().y), Vec2::splat(15.0)), Icon::Monitor, tk.muted_fg);
-        x += 16.0 + sp(2.0);
-        let crumbs: Vec<(String, bool)> = {
-            let mut v = vec![("Este equipo".to_string(), false), (self.page.title().to_string(), true)];
-            if self.page == Page::Actividad { if let Some(a) = self.snap.apps.iter().find(|a| a.path == self.selected) { v.last_mut().unwrap().1 = false; v.push((a.name.clone(), true)); } }
-            if self.page == Page::Ajustes { v.last_mut().unwrap().1 = false; v.push((settings_page::PAGES[self.settings_page.min(settings_page::PAGES.len() - 1)].0.to_string(), true)); }
-            v
-        };
-        for (i, (c, last)) in crumbs.iter().enumerate() {
-            if i > 0 {
-                icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 6.0, ar.center().y), Vec2::splat(12.0)), Icon::ChevronRight, tk.faint);
-                x += 12.0 + sp(2.0);
-            }
-            let g = ui.painter().layout_no_wrap(c.clone(), if *last { th::semi(th::SM) } else { th::font(th::SM) }, if *last { tk.foreground } else { tk.muted_fg });
-            let cr = Rect::from_min_size(pos2(x - 4.0, ar.top() + 4.0), vec2(g.size().x + 8.0, ar.height() - 8.0));
-            let cresp = ui.interact(cr, ui.id().with(("crumb", i)), Sense::click());
-            if cresp.hovered() && !*last { ui.painter().rect_filled(cr, th::RADIUS_SM, tk.hover); }
-            if cresp.clicked() && i == 0 { self.go(Page::Actividad); }
-            if cresp.clicked() && i == 1 && !*last { let p = self.page; self.page_since = Instant::now(); if p == Page::Actividad { self.selected.clear(); } }
-            let gw = g.size().x;
-            ui.painter().galley(pos2(x, ar.center().y - g.size().y / 2.0), g, tk.foreground);
-            x += gw + sp(2.0);
+        // ---- Barra lateral (228 px, como la 1.3.0) ----
+        let mut rail = v_flex().w(px(228.)).h_full().p(rems(0.625)).gap(rems(0.25)).bg(p.sidebar)
+            .child(h_flex().gap(rems(0.625)).px(rems(0.375)).py(rems(0.5))
+                .child(div().size(px(26.)).rounded(px(7.)).bg(p.primary))
+                .child(v_flex()
+                    .child(div().font_weight(FontWeight::BOLD).text_size(rems(1.)).child("Grifo"))
+                    .child(sub(&p, "Control de tráfico".into()))));
+        for (group, idxs) in GROUPS {
+            rail = rail.child(div().px(rems(0.625)).pt(rems(0.75)).pb(rems(0.25))
+                .text_size(rems(0.6875)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted_fg)
+                .child(group.to_uppercase()));
+            for &i in idxs { rail = rail.child(self.nav_row(&p, i, badges[i].clone(), cx)); }
         }
-        if aresp.clicked() { self.palette = Some(PaletteState { query: String::new(), sel: 0, opened: Instant::now() }); }
-        ui.add_space(sp(1.0));
-        let hint = match self.page { Page::Aplicaciones => "Buscar aplicación", Page::Historial => "Buscar en el historial", _ => "Buscar aplicación o conexión" };
-        let target = match self.page { Page::Aplicaciones => &mut self.apps_search, Page::Historial => &mut self.hist_search, _ => &mut self.search };
-        let r = kit::field(ui, target, hint, search_w, Some(Icon::Search));
-        if r.changed() && !matches!(self.page, Page::Aplicaciones | Page::Historial | Page::Actividad) { self.go(Page::Actividad); }
-        if kit::icon_button(ui, Icon::Command, "Paleta de comandos (Ctrl+K)").clicked() { self.palette = Some(PaletteState { query: String::new(), sel: 0, opened: Instant::now() }); }
-        // Botones de ventana como los de Glint (title_bar.rs con WindowDots): puntos de 13 px en huecos de 34 px;
-        // al pasar el ratón por el grupo, los tres muestran su signo (×, −, □) en negro al 65 %.
-        let close_tip = if self.settings.close_to_tray { "Cerrar a la bandeja" } else { "Cerrar" };
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.add_space(sp(1.5));
-            let group = Rect::from_min_max(pos2(ui.max_rect().right() - sp(1.5) - 34.0 * 3.0, bar.top()), pos2(ui.max_rect().right(), bar.bottom()));
-            let group_hover = ui.rect_contains_pointer(group);
-            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            for kind in [2u8, 1, 0] {
-                let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-                let own = match kind { 0 => Color32::from_rgb(0xfe, 0xbc, 0x2e), 1 => Color32::from_rgb(0x28, 0xc8, 0x40), _ => Color32::from_rgb(0xff, 0x5f, 0x57) };
-                let col = if focused || group_hover { own } else { alpha(tk.foreground, 0.22) };
-                let c = r.center();
-                ui.painter().circle_filled(c, 6.5, col);
-                if resp.is_pointer_button_down_on() { ui.painter().circle_filled(c, 6.5, alpha(Color32::BLACK, 0.15)); }
-                if group_hover {
-                    let st = Stroke::new(1.2_f32, alpha(Color32::BLACK, 0.65));
-                    match kind {
-                        0 => { ui.painter().line_segment([pos2(c.x - 3.2, c.y), pos2(c.x + 3.2, c.y)], st); }
-                        1 => {
-                            if maximized {
-                                ui.painter().rect_stroke(Rect::from_center_size(c + vec2(-0.8, 0.8), Vec2::splat(4.4)), 0.6, st);
-                                ui.painter().line_segment([pos2(c.x - 1.0, c.y - 3.0), pos2(c.x + 3.0, c.y - 3.0)], st);
-                                ui.painter().line_segment([pos2(c.x + 3.0, c.y - 3.0), pos2(c.x + 3.0, c.y + 1.0)], st);
-                            } else { ui.painter().rect_stroke(Rect::from_center_size(c, Vec2::splat(5.6)), 0.8, st); }
-                        }
-                        _ => {
-                            ui.painter().line_segment([pos2(c.x - 3.0, c.y - 3.0), pos2(c.x + 3.0, c.y + 3.0)], st);
-                            ui.painter().line_segment([pos2(c.x + 3.0, c.y - 3.0), pos2(c.x - 3.0, c.y + 3.0)], st);
-                        }
-                    }
-                }
-                let tip = ["Minimizar", if maximized { "Restaurar" } else { "Maximizar" }, close_tip][kind as usize];
-                if resp.on_hover_text(tip).clicked() {
-                    match kind {
-                        0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                        1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
-                        _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                    }
-                }
-            }
-        });
-    }
+        let estado = if snap.demo { "Modo demostración" } else if snap.etw_ok { "Red real de Windows" } else { "Sin medición por app" };
+        rail = rail.child(div().flex_1())
+            .child(card(&p).p(rems(0.75)).child(v_flex().gap(rems(0.25))
+                .child(sub(&p, estado.into()))
+                .child(div().text_size(rems(0.8125)).child(format!("↓ {}", backend::fmt_speed(snap.rx_bps, units))))
+                .child(div().text_size(rems(0.8125)).child(format!("↑ {}", backend::fmt_speed(snap.tx_bps, units))))))
+            .child(self.nav_row(&p, 10, None, cx))
+            .child(self.nav_row(&p, 11, badges[11].clone(), cx));
 
-    // =================== Avisos flotantes ===================
-    fn toasts(&mut self, ctx: &egui::Context) {
-        let tk = t();
-        let list: Vec<Notice> = self.notices.iter().rev().take(3).cloned().collect();
-        if list.is_empty() { return; }
-        let screen = ctx.screen_rect();
-        let mut y = screen.bottom() - sp(16.0);
-        for (i, n) in list.iter().enumerate() {
-            let age = n.at.elapsed().as_secs_f32();
-            let k = th::enter((age / th::base().max(0.001)).min(1.0)) * (1.0 - ((age - 6.2) / 0.6).clamp(0.0, 1.0));
-            let w = 360.0;
-            let area = egui::Area::new(egui::Id::new(("toast", i))).order(egui::Order::Tooltip).fixed_pos(pos2(screen.right() - w - sp(5.0), y - 60.0)).interactable(false);
-            let out = area.show(ctx, |ui| {
-                ui.set_opacity(k);
-                let idx = ui.painter().add(egui::Shape::Noop);
-                let r = egui::Frame::none().fill(tk.popover).rounding(th::r(th::RADIUS_FLOAT)).stroke(Stroke::new(1.0_f32, tk.border)).inner_margin(egui::Margin::same(sp(3.0))).show(ui, |ui| {
-                    ui.set_width(w - sp(6.0));
-                    ui.horizontal(|ui| {
-                        icons::icon(ui, if n.warn { Icon::Warning } else { Icon::Info }, 16.0, if n.warn { tk.warning } else { tk.primary });
-                        ui.add(egui::Label::new(egui::RichText::new(&n.text).size(th::XS + 0.5).color(tk.foreground)).wrap());
-                    });
-                });
-                let shapes: Vec<egui::Shape> = th::floating().iter().map(|s| egui::Shape::Rect(s.as_shape(r.response.rect, egui::Rounding::same(th::RADIUS_FLOAT)))).collect();
-                ui.painter().set(idx, egui::Shape::Vec(shapes));
-                r.response.rect.height()
-            });
-            y -= out.inner + sp(2.0);
-            if k > 0.0 && k < 1.0 { ctx.request_repaint(); }
-        }
-    }
-
-    fn page_ui(&mut self, ui: &mut egui::Ui) {
+        // ---- Contenido por apartado ----
+        let mut body = v_flex().p(rems(1.25)).gap(rems(0.875));
         match self.page {
-            Page::Actividad => self.page_actividad(ui),
-            Page::Filtros => self.page_filtros(ui),
-            Page::Aplicaciones => self.page_aplicaciones(ui),
-            Page::Redes => self.page_redes(ui),
-            Page::Reglas => self.page_reglas(ui),
-            Page::Bloqueador => self.page_bloqueador(ui),
-            Page::Prioridades => self.page_prioridades(ui),
-            Page::Cuotas => self.page_cuotas(ui),
-            Page::Estadisticas => self.page_estadisticas(ui),
-            Page::Historial => self.page_historial(ui),
-            Page::Ajustes | Page::Actualizaciones => self.page_ajustes(ui),
-        }
-    }
-
-    // =================== Paleta de comandos (Ctrl+K) ===================
-    fn palette_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut st) = self.palette.take() else { return };
-        let tk = t();
-        #[derive(Clone)]
-        enum Act { Page(Page), App(String), Theme(usize), Toggle(u8), Update, Folder, NewRule, NewQuota, Settings(usize) }
-        let mut items: Vec<(Icon, String, String, Act)> = Vec::new();
-        for p in Page::ALL { items.push((p.icon(), format!("Ir a {}", p.title()), p.shortcut().to_string(), Act::Page(p))); }
-        for (i, (name, ..)) in settings_page::PAGES.iter().enumerate() { items.push((Icon::Gear, format!("Ajustes › {name}"), String::new(), Act::Settings(i))); }
-        let mut seen = std::collections::HashSet::new();
-        for a in &self.snap.apps { if seen.insert(a.path.clone()) { items.push((Icon::Apps, a.name.clone(), backend::short_path(&a.path, 46), Act::App(a.path.clone()))); } }
-        for r in self.rules.values() { if seen.insert(r.path.clone()) { items.push((Icon::List, r.app.clone(), "regla guardada".into(), Act::App(r.path.clone()))); } }
-        items.push((Icon::Sun, "Tema claro".into(), String::new(), Act::Theme(0)));
-        items.push((Icon::Moon, "Tema oscuro".into(), String::new(), Act::Theme(1)));
-        items.push((Icon::Monitor, "Tema del sistema".into(), String::new(), Act::Theme(2)));
-        items.push((Icon::Pause, if self.settings.limiter_on { "Pausar el limitador".into() } else { "Activar el limitador".into() }, String::new(), Act::Toggle(0)));
-        items.push((Icon::Ban, if self.settings.blocker_on { "Pausar el bloqueador".into() } else { "Activar el bloqueador".into() }, String::new(), Act::Toggle(1)));
-        items.push((Icon::Bars, if self.settings.prio_on { "Pausar las prioridades".into() } else { "Activar las prioridades".into() }, String::new(), Act::Toggle(2)));
-        items.push((Icon::Plus, "Nueva regla…".into(), String::new(), Act::NewRule));
-        items.push((Icon::Gauge, "Nueva cuota…".into(), String::new(), Act::NewQuota));
-        items.push((Icon::Refresh, "Buscar actualizaciones".into(), String::new(), Act::Update));
-        items.push((Icon::Folder, "Abrir la carpeta de datos de Grifo".into(), String::new(), Act::Folder));
-        let q = st.query.to_lowercase();
-        let mut found: Vec<(i32, Vec<usize>, (Icon, String, String, Act))> = items.into_iter().filter_map(|it| fuzzy(&q, &it.1).map(|(s, m)| (s, m, it))).collect();
-        found.sort_by(|a, b| b.0.cmp(&a.0));
-        found.truncate(40);
-        let (up, down, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)));
-        if down { st.sel = (st.sel + 1).min(found.len().saturating_sub(1)); }
-        if up { st.sel = st.sel.saturating_sub(1); }
-        st.sel = st.sel.min(found.len().saturating_sub(1));
-        let mut chosen: Option<Act> = if enter { found.get(st.sel).map(|f| f.2 .3.clone()) } else { None };
-        let mut close = false;
-        let screen = ctx.screen_rect();
-        let k = th::enter((st.opened.elapsed().as_secs_f32() / th::base().max(0.001)).min(1.0));
-        if k < 1.0 { ctx.request_repaint(); }
-        egui::Area::new(egui::Id::new("palette-veil")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let resp = ui.allocate_rect(screen, Sense::click());
-            ui.painter().rect_filled(screen, 0.0, alpha(Color32::BLACK, (if tk.dark { 0.45 } else { 0.22 }) * k));
-            if resp.clicked() { close = true; }
-        });
-        let w = th::PALETTE_W.min(screen.width() - 80.0);
-        egui::Area::new(egui::Id::new("palette")).order(egui::Order::Foreground).fixed_pos(pos2(screen.center().x - w / 2.0, screen.top() + screen.height() * 0.12 - (1.0 - k) * 8.0)).show(ctx, |ui| {
-            ui.set_opacity(k);
-            let idx = ui.painter().add(egui::Shape::Noop);
-            let frame = egui::Frame::none().fill(tk.popover).rounding(th::r(th::RADIUS_XL + 4.0)).stroke(Stroke::new(1.0_f32, tk.border)).inner_margin(egui::Margin::same(sp(2.0)));
-            let resp = frame.show(ui, |ui| {
-                ui.set_width(w - sp(4.0));
-                ui.horizontal(|ui| {
-                    ui.set_height(48.0);
-                    ui.add_space(sp(2.0));
-                    icons::icon(ui, Icon::Search, 20.0, tk.muted_fg);
-                    ui.add_space(sp(2.0));
-                    let te = ui.add(egui::TextEdit::singleline(&mut st.query).id(egui::Id::new("palette-q")).frame(false).font(th::font(18.0))
-                        .hint_text(egui::RichText::new("Busca una sección, una app o una acción").color(tk.faint)).desired_width(ui.available_width() - 56.0));
-                    te.request_focus();
-                    if te.changed() { st.sel = 0; }
-                    kit::kbd(ui, "Esc");
-                });
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().line_segment([r.left_center(), r.right_center()], Stroke::new(1.0_f32, tk.border));
-                ui.add_space(sp(1.5));
-                if found.is_empty() {
-                    ui.add_space(sp(4.0));
-                    ui.vertical_centered(|ui| kit::label(ui, format!("Nada coincide con “{}”", st.query), th::SM, tk.muted_fg));
-                    ui.add_space(sp(4.0));
+            0 => { // Actividad
+                body = body.child(title(&p, "Actividad"))
+                    .child(sub(&p, format!("{} aplicaciones · {} conexiones en vivo", snap.apps.len(), snap.conns.len())))
+                    .child(h_flex().gap(rems(0.5))
+                        .child(pill(&p, format!("Limitador {}", if settings.limiter_on { "activo" } else { "pausado" }), settings.limiter_on))
+                        .child(pill(&p, format!("Bloqueador {}", if settings.blocker_on { "activo" } else { "pausado" }), settings.blocker_on))
+                        .child(pill(&p, format!("Prioridades {}", if settings.prio_on { "activas" } else { "pausadas" }), settings.prio_on)));
+                let mut t = card(&p).p(rems(0.5));
+                t = t.child(h_flex().px(rems(0.625)).py(rems(0.375)).text_size(rems(0.75)).text_color(p.muted_fg)
+                    .child(div().flex_1().child("Aplicación"))
+                    .child(div().w(px(110.)).child("Bajada")).child(div().w(px(110.)).child("Subida"))
+                    .child(div().w(px(90.)).child("Conex.")));
+                for a in snap.apps.iter().take(60) {
+                    let rule = rules.get(&a.path);
+                    t = t.child(row_line(&p)).child(h_flex().px(rems(0.625)).py(rems(0.4375)).gap(rems(0.5))
+                        .child(div().size(px(8.)).rounded_full().bg(p.primary.opacity(0.7)))
+                        .child(v_flex().flex_1().min_w_0()
+                            .child(div().truncate().text_size(rems(0.875)).child(a.name.clone()))
+                            .child(div().truncate().text_size(rems(0.6875)).text_color(p.muted_fg)
+                                .child(backend::short_path(&a.path, 64))))
+                        .when_some(rule.map(|r| r.summary()), |d, s| d.child(pill(&p, s, true)))
+                        .child(div().w(px(110.)).text_size(rems(0.8125)).child(backend::fmt_speed(a.dl, units)))
+                        .child(div().w(px(110.)).text_size(rems(0.8125)).child(backend::fmt_speed(a.ul, units)))
+                        .child(div().w(px(90.)).text_size(rems(0.8125)).child(a.conns.to_string())));
                 }
-                egui::ScrollArea::vertical().max_height(th::PALETTE_ROW * 9.0 + 4.0).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (i, (_, marks, (ic, text, hint, act))) in found.iter().enumerate() {
-                        let (rect, rresp) = ui.allocate_exact_size(vec2(ui.available_width(), th::PALETTE_ROW + 4.0), Sense::click());
-                        let sel = i == st.sel;
-                        if sel { ui.painter().rect_filled(rect, th::RADIUS_FIELD, tk.current); if down || up { ui.scroll_to_rect(rect, None); } }
-                        else if rresp.hovered() { ui.painter().rect_filled(rect, th::RADIUS_FIELD, tk.hover); }
-                        if rresp.hovered() && ctx.input(|i| i.pointer.delta().length() > 0.0) { st.sel = i; }
-                        icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(17.0)), *ic, tk.muted_fg);
-                        // Texto con las letras encontradas en el color de acento (como Glint)
-                        let mut job = egui::text::LayoutJob::default();
-                        for (ci, ch) in text.chars().enumerate() {
-                            let hit = marks.contains(&ci);
-                            job.append(&ch.to_string(), 0.0, egui::TextFormat { font_id: th::font(th::SM + 1.0), color: if hit { tk.primary } else { tk.foreground }, ..Default::default() });
-                        }
-                        let g = ui.painter().layout_job(job);
-                        ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0), g, tk.foreground);
-                        if !hint.is_empty() { ui.painter().text(pos2(rect.right() - sp(3.0), rect.center().y), Align2::RIGHT_CENTER, hint, th::font(th::XS), tk.muted_fg); }
-                        if rresp.clicked() { chosen = Some(act.clone()); }
+                if snap.apps.is_empty() { t = t.child(sub(&p, "Primera medición en curso…".into())); }
+                body = body.child(t);
+            }
+            1 => { // Filtros
+                body = body.child(title(&p, "Filtros"))
+                    .child(sub(&p, "Los filtros solo cambian la vista de Actividad.".into()));
+                for name in ["Todo", "En línea", "Sin conexión", "Con regla", "Ocultas"] {
+                    body = body.child(card(&p).child(h_flex()
+                        .child(div().flex_1().child(name)).child(pill(&p, "Vista fija".into(), false))));
+                }
+                for f in &settings.filters {
+                    body = body.child(card(&p).child(h_flex()
+                        .child(div().flex_1().child(f.name.clone()))
+                        .child(sub(&p, format!("{} «{}»", store::FILTER_FIELDS[f.field.min(4)], f.value)))));
+                }
+            }
+            2 => { // Aplicaciones
+                body = body.child(title(&p, "Aplicaciones"))
+                    .child(sub(&p, format!("{} conocidas · {} en línea ahora", known.len(),
+                        snap.apps.iter().filter(|a| a.established > 0).count())));
+                let mut t = card(&p).p(rems(0.5));
+                for (path, k) in known.iter().take(80) {
+                    let live = snap.apps.iter().any(|a| &a.path == path && a.established > 0);
+                    t = t.child(h_flex().px(rems(0.625)).py(rems(0.4375)).gap(rems(0.5))
+                        .child(div().flex_1().truncate().child(k.app.clone()))
+                        .child(pill(&p, if live { "En línea".into() } else { "Inactiva".into() }, live))
+                        .child(sub(&p, rules.get(path).map(|r| r.summary()).unwrap_or_else(|| "Sin reglas".into()))));
+                }
+                body = body.child(t);
+            }
+            3 => { // Redes
+                let lan_rx = snap.lan_rx_bps.min(snap.rx_bps); let lan_tx = snap.lan_tx_bps.min(snap.tx_bps);
+                body = body.child(title(&p, "Redes")).child(h_flex().gap(rems(0.75))
+                    .child(card(&p).flex_1().child(v_flex().gap(rems(0.25)).child(sub(&p, "Internet ahora".into()))
+                        .child(div().child(format!("↓ {} · ↑ {}", backend::fmt_speed(snap.rx_bps - lan_rx, units), backend::fmt_speed(snap.tx_bps - lan_tx, units))))))
+                    .child(card(&p).flex_1().child(v_flex().gap(rems(0.25)).child(sub(&p, "Red local ahora".into()))
+                        .child(div().child(format!("↓ {} · ↑ {}", backend::fmt_speed(lan_rx, units), backend::fmt_speed(lan_tx, units))))))
+                    .child(card(&p).flex_1().child(v_flex().gap(rems(0.25)).child(sub(&p, "Hoy".into()))
+                        .child(div().child(format!("↓ {} · ↑ {}", backend::fmt_bytes(today.total[0]), backend::fmt_bytes(today.total[1])))))));
+                let mut t = card(&p).p(rems(0.5)).child(div().px(rems(0.625)).py(rems(0.375))
+                    .font_weight(FontWeight::SEMIBOLD).child(format!("Destinos ({})", snap.conns.len())));
+                for c in snap.conns.iter().filter(|c| backend::meaningful_remote(&c.remote)).take(24) {
+                    t = t.child(h_flex().px(rems(0.625)).py(rems(0.375)).gap(rems(0.5))
+                        .child(div().flex_1().truncate().child(c.remote.clone()))
+                        .child(sub(&p, c.app.clone()))
+                        .child(pill(&p, if backend::remote_is_lan(&c.remote) { "Red local".into() } else { "Internet".into() }, false)));
+                }
+                body = body.child(t);
+            }
+            4 => { // Reglas
+                body = body.child(title(&p, "Reglas"))
+                    .child(card(&p).child(v_flex()
+                        .child(self.switch(&p, "sw-lim", "Limitador (QoS de subida)", settings.limiter_on, |s| s.limiter_on = !s.limiter_on, cx))
+                        .child(self.switch(&p, "sw-blk", "Bloqueador (firewall)", settings.blocker_on, |s| s.blocker_on = !s.blocker_on, cx))
+                        .child(self.switch(&p, "sw-pri", "Prioridades (DSCP)", settings.prio_on, |s| s.prio_on = !s.prio_on, cx))));
+                if rules.is_empty() { body = body.child(card(&p).child(sub(&p, "Sin reglas todavía. Crea una desde Actividad.".into()))); }
+                for r in rules.values() {
+                    let path = r.path.clone(); let enabled = r.enabled;
+                    body = body.child(card(&p).child(h_flex().gap(rems(0.75))
+                        .child(v_flex().flex_1().child(div().child(r.app.clone())).child(sub(&p, r.summary())))
+                        .child(self.btn(&p, &format!("rule-{path}"), if enabled { "Pausar" } else { "Activar" }, false,
+                            move |_, cx| { let mut c = core::core();
+                                if let Some(rr) = c.rules.get_mut(&path) { rr.enabled = !enabled; }
+                                let rs = c.rules.clone(); if let Some(rr) = rs.get(&path) { c.set_rule(rr.clone()); }
+                                drop(c); cx.notify(); }, cx))));
+                }
+                body = body.child(sub(&p, "La subida se limita con QoS real; la bajada queda guardada porque Windows no la aplica por app.".into()));
+            }
+            5 => { // Bloqueador
+                body = body.child(title(&p, "Bloqueador"))
+                    .child(card(&p).child(v_flex()
+                        .child(self.switch(&p, "sw-b2", "Bloqueador activado", settings.blocker_on, |s| s.blocker_on = !s.blocker_on, cx))
+                        .child(self.switch(&p, "sw-ex", "No tocar las apps de Windows", settings.exempt_system, |s| s.exempt_system = !s.exempt_system, cx))
+                        .child(h_flex().gap(rems(0.5)).pt(rems(0.5)).children(
+                            ["Permitir", "Preguntar", "Denegar"].iter().enumerate().map(|(i, name)| {
+                                let on = settings.blocker_mode == i;
+                                div().id(format!("bm-{i}")).px(rems(0.875)).py(rems(0.4375)).rounded(px(6.)).cursor_pointer()
+                                    .bg(if on { p.primary } else { p.muted })
+                                    .text_color(if on { hsl(0.,0.,100.) } else { p.fg }).child(*name)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let mut c = core::core(); c.settings.blocker_mode = i;
+                                        let s = c.settings.clone(); c.update_settings(s); drop(c); cx.notify();
+                                    }))
+                            })))));
+                if !pending.is_empty() {
+                    body = body.child(div().font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("Esperando tu decisión ({})", pending.len())));
+                    for (path, name) in &pending {
+                        let (p1, p2) = (path.clone(), path.clone());
+                        body = body.child(card(&p).child(h_flex().gap(rems(0.75))
+                            .child(v_flex().flex_1().child(div().child(name.clone()))
+                                .child(sub(&p, backend::short_path(path, 72))))
+                            .child(self.btn(&p, &format!("ok-{path}"), "Permitir", true,
+                                move |_, cx| { core::core().decide(&p1, true); cx.notify(); }, cx))
+                            .child(self.btn(&p, &format!("no-{path}"), "Bloquear", false,
+                                move |_, cx| { core::core().decide(&p2, false); cx.notify(); }, cx))));
                     }
-                });
-            });
-            let shapes: Vec<egui::Shape> = th::floating().iter().map(|s| egui::Shape::Rect(s.as_shape(resp.response.rect, egui::Rounding::same(th::RADIUS_XL + 4.0)))).collect();
-            ui.painter().set(idx, egui::Shape::Vec(shapes));
-        });
-        if let Some(a) = chosen {
-            close = true;
-            match a {
-                Act::Page(p) => self.go(p),
-                Act::Settings(i) => { self.go(Page::Ajustes); self.settings_page = i; }
-                Act::App(p) => { self.selected = p; self.filter = 0; self.go(Page::Actividad); }
-                Act::Theme(i) => { let mut s = self.settings.clone(); s.theme = i; core().update_settings(s); }
-                Act::Toggle(i) => { let mut s = self.settings.clone(); match i { 0 => s.limiter_on = !s.limiter_on, 1 => s.blocker_on = !s.blocker_on, _ => s.prio_on = !s.prio_on } core().update_settings(s); }
-                Act::Update => { self.go(Page::Actualizaciones); self.start_update_check(); }
-                Act::Folder => system::open_folder(&store::data_dir()),
-                Act::NewRule => self.dialog = Some(Dialog::Pick(Pick::Rule, String::new())),
-                Act::NewQuota => self.dialog = Some(Dialog::Pick(Pick::Quota, String::new())),
+                }
+                body = body.child(sub(&p, format!("{} aplicaciones conocidas.", known.len())));
+            }
+            6 => { // Prioridades
+                body = body.child(title(&p, "Prioridades"))
+                    .child(sub(&p, "Marca DSCP: Crítica 46 · Alta 34 · Normal sin marca · Baja 8. Toca una app para pasarla a la siguiente.".into()));
+                let mut cols = h_flex().gap(rems(0.75)).items_start();
+                for prio in store::PRIORITIES {
+                    let mut col = v_flex().flex_1().gap(rems(0.5))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(prio));
+                    for r in rules.values().filter(|r| r.priority == prio) {
+                        let path = r.path.clone();
+                        col = col.child(card(&p).p(rems(0.625)).id(format!("prio-{path}")).cursor_pointer()
+                            .child(div().truncate().child(r.app.clone()))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let mut c = core::core();
+                                if let Some(rr) = c.rules.get_mut(&path) {
+                                    let i = store::PRIORITIES.iter().position(|x| *x == rr.priority).unwrap_or(2);
+                                    rr.priority = store::PRIORITIES[(i + 1) % 4].into();
+                                }
+                                let rs = c.rules.clone();
+                                if let Some(rr) = rs.get(&path) { c.set_rule(rr.clone()); }
+                                drop(c); cx.notify();
+                            })));
+                    }
+                    cols = cols.child(col);
+                }
+                body = body.child(cols);
+            }
+            7 => { // Cuotas
+                body = body.child(title(&p, "Cuotas"));
+                if quotas.is_empty() { body = body.child(card(&p).child(sub(&p, "Sin cuotas. Pon un tope diario o mensual a una app.".into()))); }
+                for q in quotas.values() {
+                    let frac = if q.limit_bytes() > 0 { (q.used as f32 / q.limit_bytes() as f32).min(1.) } else { 0. };
+                    body = body.child(card(&p).child(v_flex().gap(rems(0.375))
+                        .child(h_flex().child(div().flex_1().child(q.app.clone()))
+                            .when(q.triggered, |d| d.child(pill(&p, "Alcanzada".into(), true))))
+                        .child(sub(&p, format!("{} de {} {} · al llegar: {}",
+                            backend::fmt_bytes(q.used), backend::fmt_bytes(q.limit_bytes()),
+                            if q.period == 0 { "hoy" } else { "este mes" },
+                            store::QUOTA_ACTIONS[q.action.min(2)])))
+                        .child(div().h(px(6.)).rounded_full().bg(p.muted)
+                            .child(div().h_full().rounded_full().bg(p.primary).w(px(600. * frac))))));
+                }
+            }
+            8 => { // Estadísticas
+                body = body.child(title(&p, "Estadísticas"))
+                    .child(h_flex().gap(rems(0.75))
+                        .child(card(&p).flex_1().child(v_flex().child(sub(&p, "Descargado hoy".into()))
+                            .child(div().text_size(rems(1.125)).font_weight(FontWeight::SEMIBOLD).child(backend::fmt_bytes(today.total[0])))))
+                        .child(card(&p).flex_1().child(v_flex().child(sub(&p, "Enviado hoy".into()))
+                            .child(div().text_size(rems(1.125)).font_weight(FontWeight::SEMIBOLD).child(backend::fmt_bytes(today.total[1])))))
+                        .child(card(&p).flex_1().child(v_flex().child(sub(&p, "Red local incluida".into()))
+                            .child(div().text_size(rems(1.125)).font_weight(FontWeight::SEMIBOLD)
+                                .child(backend::fmt_bytes(today.lan[0] + today.lan[1]))))));
+                let mut apps: Vec<_> = today.apps.values().collect();
+                apps.sort_by_key(|a| std::cmp::Reverse(a.rx + a.tx));
+                let mut t = card(&p).p(rems(0.5));
+                for a in apps.iter().take(15) {
+                    t = t.child(h_flex().px(rems(0.625)).py(rems(0.4375))
+                        .child(div().flex_1().truncate().child(a.app.clone()))
+                        .child(div().w(px(120.)).child(format!("↓ {}", backend::fmt_bytes(a.rx))))
+                        .child(div().w(px(120.)).child(format!("↑ {}", backend::fmt_bytes(a.tx)))));
+                }
+                body = body.child(t);
+            }
+            9 => { // Historial
+                let rows = store::read_history(&store::now().day_key());
+                body = body.child(title(&p, "Historial"))
+                    .child(sub(&p, format!("{} conexiones registradas hoy", rows.len())));
+                let mut t = card(&p).p(rems(0.5));
+                for r in rows.iter().rev().take(60) {
+                    t = t.child(h_flex().px(rems(0.625)).py(rems(0.375)).gap(rems(0.5)).text_size(rems(0.8125))
+                        .child(div().w(px(80.)).child(r.time.clone()))
+                        .child(div().flex_1().truncate().child(r.app.clone()))
+                        .child(div().w(px(220.)).truncate().child(r.remote.clone()))
+                        .child(pill(&p, r.action.clone(), r.action == "bloqueada")));
+                }
+                body = body.child(t);
+            }
+            10 => { // Ajustes
+                body = body.child(title(&p, "Ajustes"))
+                    .child(card(&p).child(v_flex().gap(rems(0.625))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Apariencia"))
+                        .child(h_flex().gap(rems(0.5)).children(["Claro", "Oscuro", "Sistema"].iter().enumerate().map(|(i, name)| {
+                            let on = settings.theme == i;
+                            div().id(format!("th-{i}")).px(rems(0.875)).py(rems(0.4375)).rounded(px(6.)).cursor_pointer()
+                                .bg(if on { p.primary } else { p.muted })
+                                .text_color(if on { hsl(0.,0.,100.) } else { p.fg }).child(*name)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut c = core::core(); c.settings.theme = i;
+                                    let s = c.settings.clone(); let accent = s.accent; c.update_settings(s); drop(c);
+                                    this.dark = match i { 0 => false, 1 => true,
+                                        _ => system::system_light().map(|l| !l).unwrap_or(true) };
+                                    apply_theme(this.dark, accent, cx); cx.notify();
+                                }))
+                        })))
+                        .child(sub(&p, "Color de acento".into()))
+                        .child(h_flex().gap(rems(0.5)).children(ACCENTS.iter().enumerate().map(|(i, (hex, _))| {
+                            div().id(format!("ac-{i}")).size(px(26.)).rounded_full().cursor_pointer().bg(rgb(*hex))
+                                .when(settings.accent == i, |d| d.border_2().border_color(p.fg))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut c = core::core(); c.settings.accent = i;
+                                    let s = c.settings.clone(); c.update_settings(s); drop(c);
+                                    apply_theme(this.dark, i, cx); cx.notify();
+                                }))
+                        })))
+                        .child(self.switch(&p, "sw-compact", "Filas compactas", settings.compact, |s| s.compact = !s.compact, cx))))
+                    .child(card(&p).child(v_flex()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("General"))
+                        .child(self.switch(&p, "sw-auto", "Abrir al iniciar Windows", settings.autostart,
+                            |s| { s.autostart = !s.autostart; system::set_autostart(s.autostart); }, cx))
+                        .child(self.switch(&p, "sw-tray", "Cerrar a la bandeja", settings.close_to_tray, |s| s.close_to_tray = !s.close_to_tray, cx))
+                        .child(self.switch(&p, "sw-upd", "Comprobar actualizaciones al abrir", settings.check_updates, |s| s.check_updates = !s.check_updates, cx))
+                        .child(self.switch(&p, "sw-stats", "Guardar estadísticas", settings.stats_on, |s| s.stats_on = !s.stats_on, cx))
+                        .child(self.switch(&p, "sw-hist", "Guardar historial", settings.history_on, |s| s.history_on = !s.history_on, cx))))
+                    .child(self.donate_card(&p, cx));
+            }
+            _ => { // Actualizaciones
+                let checking = self.update_rx.is_some();
+                body = body.child(title(&p, "Actualizaciones"))
+                    .child(card(&p).child(v_flex().gap(rems(0.625))
+                        .child(h_flex().gap(rems(0.75))
+                            .child(div().size(px(44.)).rounded(px(10.)).bg(p.primary))
+                            .child(v_flex().flex_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(
+                                    if self.update_url.is_some() { "Hay una versión nueva de Grifo" } else { "Grifo está al día" }))
+                                .child(sub(&p, format!("Instalada {} · {}", backend::VERSION, self.update_text)))))
+                        .child(h_flex().gap(rems(0.5))
+                            .child(self.btn(&p, "upd-check", if checking { "Comprobando…" } else { "Comprobar ahora" }, false,
+                                |this, cx| { this.start_update_check(); cx.notify(); }, cx))
+                            .when_some(self.update_url.clone(), |d, url| d.child(
+                                self.btn(&p, "upd-dl", "Descargar", true,
+                                    move |_, _| system::open_url(&url), cx))))))
+                    .child(sub(&p, "Se comprueba al abrir contra GitHub Releases de kevxxoo/grifo.".into()))
+                    .child(self.donate_card(&p, cx));
             }
         }
-        if !close { self.palette = Some(st); }
+
+        let mut root = v_flex().size_full().bg(p.bg).text_color(p.fg)
+            .child(TitleBar::new().h(px(48.)).bg(p.sidebar).border_b_1().border_color(p.border)
+                .child(h_flex().px(rems(0.75)).gap(rems(0.5))
+                    .child(sub(&p, "Este equipo".into())).child(sub(&p, "›".into()))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(rems(0.875)).child(PAGES[self.page]))))
+            .child(h_flex().flex_1().min_h_0().items_start()
+                .child(rail)
+                .child(div().id("body").flex_1().min_w_0().h_full().overflow_y_scrollbar()
+                    .child(body)));
+        if !notices.is_empty() {
+            root = root.child(v_flex().absolute().bottom(rems(1.)).right(rems(1.)).gap(rems(0.5))
+                .children(notices.iter().map(|(t, warn)| {
+                    card(&p).w(px(360.)).child(div().text_size(rems(0.8125))
+                        .text_color(if *warn { hsl(32.,95.,44.) } else { p.fg }).child(t.clone()))
+                })));
+        }
+        root
     }
 }
 
-/// Coincidencia difusa: todas las letras de `q` en orden. Puntúa seguidas e inicio de palabra.
-pub fn fuzzy(q: &str, text: &str) -> Option<(i32, Vec<usize>)> {
-    if q.is_empty() { return Some((0, Vec::new())); }
-    let chars: Vec<char> = text.to_lowercase().chars().collect();
-    let mut marks = Vec::new();
-    let mut score = 0i32;
-    let mut at = 0usize;
-    let mut prev: Option<usize> = None;
-    for qc in q.chars() {
-        let pos = (at..chars.len()).find(|&i| chars[i] == qc || fold(chars[i]) == fold(qc))?;
-        score += 10;
-        if prev.map(|p| p + 1 == pos).unwrap_or(false) { score += 15; }
-        if pos == 0 || chars.get(pos.wrapping_sub(1)).map(|c| !c.is_alphanumeric()).unwrap_or(true) { score += 20; }
-        marks.push(pos);
-        prev = Some(pos);
-        at = pos + 1;
+impl GrifoView {
+    fn donate_card(&self, p: &Pal, cx: &mut Context<Self>) -> Div {
+        let qr = qrcodegen::QrCode::encode_text(DONATE_ADDR, qrcodegen::QrCodeEcc::Medium).ok();
+        let mut qr_div = v_flex().p(rems(0.5)).rounded(px(8.)).bg(rgb(0xffffff));
+        if let Some(q) = qr {
+            for y in 0..q.size() {
+                qr_div = qr_div.child(h_flex().children((0..q.size()).map(|x| {
+                    div().size(px(3.)).bg(if q.get_module(x, y) { rgb(0x000000) } else { rgb(0xffffff) })
+                })));
+            }
+        }
+        card(p).child(h_flex().gap(rems(1.)).items_start()
+            .child(qr_div)
+            .child(v_flex().flex_1().gap(rems(0.375))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Donar"))
+                .child(sub(p, "Grifo es gratis. Si te sirve, puedes apoyar con USDT por BEP20 · BNB Smart Chain. Envía solo por esa red.".into()))
+                .child(div().text_size(rems(0.75)).truncate().child(DONATE_ADDR))
+                .child(self.btn(p, "donate-copy", "Copiar dirección", false,
+                    |_, cx| { cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(DONATE_ADDR.into()));
+                              core::core().notify("Dirección copiada al portapapeles.", false); cx.notify(); }, cx))))
     }
-    score -= (chars.len() as i32) / 4;
-    Some((score, marks))
-}
-fn fold(c: char) -> char { match c { 'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' | 'ü' => 'u', 'ñ' => 'n', c => c } }
-
-impl eframe::App for Grifo {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) { self.frame(ctx); }
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { core().save_all(); }
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { t().chrome.to_normalized_gamma_f32() }
 }
 
-fn main() -> eframe::Result {
-    let tray_start = std::env::args().any(|a| a == "--tray");
-    if !system::single_instance() { return Ok(()); }
-    let settings = core().settings.clone();
-    th::set_windows_accent(system::windows_accent());
-    core::start(|| { if let Some(c) = CTX.get() { c.request_repaint(); } });
+fn main() {
+    let tray = std::env::args().any(|a| a == "--tray");
+    if !system::single_instance() { return; }
+    drop(core::core());
+    core::start(|| {});
     system::spawn_tray();
-    let hidden = tray_start && settings.start_hidden && cfg!(windows);
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]).with_min_inner_size([1020.0, 640.0])
-            .with_decorations(false).with_resizable(true).with_title("Grifo").with_visible(!hidden)
-            .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
-        ..Default::default()
-    };
-    eframe::run_native("Grifo", options, Box::new(|cc| { let _ = CTX.set(cc.egui_ctx.clone()); Ok(Box::new(Grifo::new())) }))
+    let _ = tray;
+    gpui_kit::application().run(move |cx| {
+        gpui_kit::init(cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(1020.), px(640.))),
+            ..TitleBar::window_options()
+        };
+        let _ = gpui_kit::open_window(options, cx, |_, cx| cx.new(GrifoView::new));
+        cx.activate(true);
+    });
 }
