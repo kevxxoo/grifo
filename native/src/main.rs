@@ -46,7 +46,7 @@ fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Page { Actividad, Filtros, Aplicaciones, Redes, Reglas, Bloqueador, Prioridades, Cuotas, Estadisticas, Historial, Ajustes, Actualizaciones, Ayuda }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes, Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas, Page::Estadisticas, Page::Historial, Page::Ajustes, Page::Actualizaciones, Page::Ayuda];
+    pub const ALL: [Page; 13] = [Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes, Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas, Page::Estadisticas, Page::Historial, Page::Ajustes, Page::Actualizaciones, Page::Ayuda];
     pub fn title(self) -> &'static str {
         match self { Page::Actividad => "Actividad", Page::Filtros => "Filtros", Page::Aplicaciones => "Aplicaciones", Page::Redes => "Redes", Page::Reglas => "Reglas",
             Page::Bloqueador => "Bloqueador", Page::Prioridades => "Prioridades", Page::Cuotas => "Cuotas", Page::Estadisticas => "Estadísticas", Page::Historial => "Historial",
