@@ -101,7 +101,7 @@ impl Core {
         self.quota_tick(&snap.apps, &now);
         if self.settings.history_on { self.log_connections(&snap, &now); }
         self.blocker_tick(&snap.apps, &now);
-        self.tray_tip = format!("Grifo · ↓ {} · ↑ {}", backend::fmt_speed(snap.rx_bps, self.settings.units), backend::fmt_speed(snap.tx_bps, self.settings.units));
+        self.tray_tip = format!("Grifo · Bajada {} · Subida {}", backend::fmt_speed(snap.rx_bps, self.settings.units), backend::fmt_speed(snap.tx_bps, self.settings.units));
         self.snap = snap;
         self.reconcile(&now);
         if self.last_save.elapsed() > Duration::from_secs(30) { self.save_runtime(); }

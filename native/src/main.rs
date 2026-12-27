@@ -95,7 +95,7 @@ pub struct Grifo {
     pub update_text: String, pub update_url: Option<String>, pub update_rx: Option<Receiver<(String, Option<String>)>>,
     pub icons: HashMap<String, Option<egui::TextureHandle>>, pub logo: Option<egui::TextureHandle>,
     pub started: Instant, pub autostart_real: Option<bool>, pub sys_light: Option<bool>, pub last_sys_check: Instant,
-    pub fonts_ready: bool, pub demo_seen: bool, pub snoozed: Vec<String>,
+    pub fonts_ready: bool, pub demo_seen: bool, pub snoozed: Vec<String>, pub expanded: std::collections::HashSet<String>,
 }
 
 impl Grifo {
@@ -109,7 +109,7 @@ impl Grifo {
             hist_day: 0, hist_zone: 0, hist_search: String::new(), hist_cache: None, apps_search: String::new(),
             update_text: "Sin comprobar todavía.".into(), update_url: None, update_rx: None,
             icons: HashMap::new(), logo: None, started: Instant::now(), autostart_real: None, sys_light: system::system_light(),
-            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, snoozed: Vec::new() }
+            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, snoozed: Vec::new(), expanded: Default::default() }
     }
     pub fn go(&mut self, p: Page) {
         if p == self.page { return; }
@@ -174,39 +174,59 @@ impl Grifo {
 
 #[cfg(windows)]
 fn extract_icon_rgba(path: &str) -> Option<(usize, usize, Vec<u8>)> {
-    use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
     if path.is_empty() { return None; }
     unsafe {
         let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        let mut sfi: SHFILEINFOW = std::mem::zeroed();
-        let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
-        if r == 0 || sfi.hIcon.is_null() { return None; }
-        let mut info: ICONINFO = std::mem::zeroed();
-        if GetIconInfo(sfi.hIcon, &mut info) == 0 { DestroyIcon(sfi.hIcon); return None; }
-        let mut bmp: BITMAP = std::mem::zeroed();
-        GetObjectW(info.hbmColor as _, std::mem::size_of::<BITMAP>() as i32, &mut bmp as *mut _ as _);
-        let (w, h) = (bmp.bmWidth.max(1) as usize, bmp.bmHeight.max(1) as usize);
-        let dc = CreateCompatibleDC(std::ptr::null_mut());
-        let mut bi: BITMAPINFO = std::mem::zeroed();
-        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        bi.bmiHeader.biWidth = w as i32;
-        bi.bmiHeader.biHeight = -(h as i32);
-        bi.bmiHeader.biPlanes = 1;
-        bi.bmiHeader.biBitCount = 32;
-        bi.bmiHeader.biCompression = BI_RGB;
-        let mut pixels = vec![0u8; w * h * 4];
-        let got = GetDIBits(dc, info.hbmColor, 0, h as u32, pixels.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
-        DeleteDC(dc);
-        DeleteObject(info.hbmColor as _);
-        if !info.hbmMask.is_null() { DeleteObject(info.hbmMask as _); }
-        DestroyIcon(sfi.hIcon);
-        if got == 0 { return None; }
-        let any_alpha = pixels.iter().skip(3).step_by(4).any(|a| *a != 0);
-        for px in pixels.chunks_exact_mut(4) { px.swap(0, 2); if !any_alpha { px[3] = 255; } }
-        Some((w, h, pixels))
+        // Primero el icono de 48 px del propio .exe (nítido en pantallas con escala); si no, el del shell.
+        let mut h: HICON = std::ptr::null_mut();
+        let mut id = 0u32;
+        let n = PrivateExtractIconsW(wide.as_ptr(), 0, 48, 48, &mut h, &mut id, 1, 0);
+        if n == 0 || n == u32::MAX || h.is_null() {
+            let mut sfi: SHFILEINFOW = std::mem::zeroed();
+            let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+            if r == 0 || sfi.hIcon.is_null() { return None; }
+            h = sfi.hIcon;
+        }
+        let out = hicon_rgba(h);
+        DestroyIcon(h);
+        out
     }
+}
+#[cfg(windows)]
+unsafe fn hicon_rgba(h: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<(usize, usize, Vec<u8>)> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+    let mut info: ICONINFO = std::mem::zeroed();
+    if GetIconInfo(h, &mut info) == 0 { return None; }
+    let free = |info: &ICONINFO| { if !info.hbmColor.is_null() { DeleteObject(info.hbmColor as _); } if !info.hbmMask.is_null() { DeleteObject(info.hbmMask as _); } };
+    if info.hbmColor.is_null() { free(&info); return None; }
+    let mut bmp: BITMAP = std::mem::zeroed();
+    GetObjectW(info.hbmColor as _, std::mem::size_of::<BITMAP>() as i32, &mut bmp as *mut _ as _);
+    let (w, hh) = (bmp.bmWidth.max(1) as usize, bmp.bmHeight.max(1) as usize);
+    let dc = CreateCompatibleDC(std::ptr::null_mut());
+    let mut bi: BITMAPINFO = std::mem::zeroed();
+    bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bi.bmiHeader.biWidth = w as i32;
+    bi.bmiHeader.biHeight = -(hh as i32);
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    let mut pixels = vec![0u8; w * hh * 4];
+    let got = GetDIBits(dc, info.hbmColor, 0, hh as u32, pixels.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
+    // Iconos antiguos sin alfa: la máscara dice qué píxeles son transparentes.
+    let any_alpha = pixels.iter().skip(3).step_by(4).any(|a| *a != 0);
+    let mut mask = vec![0u8; w * hh * 4];
+    let have_mask = !any_alpha && !info.hbmMask.is_null() && GetDIBits(dc, info.hbmMask, 0, hh as u32, mask.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS) != 0;
+    DeleteDC(dc);
+    free(&info);
+    if got == 0 { return None; }
+    for (i, px) in pixels.chunks_exact_mut(4).enumerate() {
+        px.swap(0, 2);
+        if !any_alpha { px[3] = if have_mask && mask[i * 4] != 0 { 0 } else { 255 }; }
+    }
+    Some((w, hh, pixels))
 }
 #[cfg(not(windows))]
 fn extract_icon_rgba(_path: &str) -> Option<(usize, usize, Vec<u8>)> { None }
@@ -220,10 +240,23 @@ pub fn paint_icon(ui: &egui::Ui, rect: Rect, name: &str, tex: Option<&egui::Text
     if let Some(tex) = tex {
         ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     } else {
-        ui.painter().rect_filled(rect, rect.width() * 0.28, color_for(name));
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), th::semi(rect.width() * 0.5), Color32::WHITE);
+        generic_app_icon(ui.painter(), rect, name);
     }
 }
+/// Icono genérico cuando el .exe no da el suyo: ventana de aplicación (o engranaje para procesos del sistema),
+/// dibujado con vectores como los iconos de Windows, nunca una letra.
+pub fn generic_app_icon(p: &egui::Painter, rect: Rect, name: &str) {
+    let tk = t();
+    let sys = matches!(name.to_lowercase().as_str(), "sistema" | "system" | "svchost" | "idle" | "services" | "lsass" | "wininit" | "csrss");
+    let base = if sys { Color32::from_rgb(100, 116, 139) } else { Color32::from_rgb(59, 130, 246) };
+    let r = rect.shrink(rect.width() * 0.04);
+    p.rect_filled(r, r.width() * 0.22, th::mix(base, Color32::BLACK, 0.15));
+    p.rect_filled(Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + r.height() * 0.5)), egui::Rounding { nw: r.width() * 0.22, ne: r.width() * 0.22, sw: 0.0, se: 0.0 }, alpha(Color32::WHITE, 0.10));
+    let inner = Rect::from_center_size(r.center(), r.size() * 0.62);
+    icons::paint(p, inner, if sys { Icon::Gear } else { Icon::AppWindow }, Color32::WHITE);
+    let _ = tk;
+}
+#[allow(dead_code)]
 pub fn initials(n: &str) -> String { n.chars().filter(|c| c.is_alphanumeric()).take(1).collect::<String>().to_uppercase() }
 
 impl Grifo {
@@ -238,8 +271,7 @@ impl Grifo {
         if let Some(tex) = self.app_texture(ui.ctx(), path) {
             ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         } else {
-            ui.painter().rect_filled(rect, rect.width() * 0.28, color_for(name));
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initials(name), th::semi(rect.width() * 0.5), Color32::WHITE);
+            generic_app_icon(ui.painter(), rect, name);
         }
     }
     pub fn textures(&mut self, ctx: &egui::Context, paths: impl Iterator<Item = String>) -> HashMap<String, Option<egui::TextureHandle>> {
@@ -437,11 +469,11 @@ impl Grifo {
         let ui = &mut hui;
         ui.spacing_mut().item_spacing.x = sp(1.0);
         ui.add_space(sp(1.0));
-        ui.add_enabled_ui(!self.back.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowLeft, "Atrás (Alt+←)").clicked() { self.go_back(); } });
-        ui.add_enabled_ui(!self.fwd.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowRight, "Adelante (Alt+→)").clicked() { self.go_fwd(); } });
+        ui.add_enabled_ui(!self.back.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowLeft, "Atrás (Alt+Izquierda)").clicked() { self.go_back(); } });
+        ui.add_enabled_ui(!self.fwd.is_empty(), |ui| { if kit::icon_button(ui, Icon::ArrowRight, "Adelante (Alt+Derecha)").clicked() { self.go_fwd(); } });
         ui.add_space(sp(1.0));
         // Ventana: botones de Windows a la derecha (46 × 32)
-        let caption_w = 46.0 * 3.0;
+        let caption_w = 34.0 * 3.0 + sp(1.5);
         let avail = ui.available_width() - caption_w - sp(2.0);
         let search_w = 250.0f32.min(avail * 0.35);
         let addr_w = avail - search_w - sp(2.0) - 34.0;
@@ -479,25 +511,45 @@ impl Grifo {
         let r = kit::field(ui, target, hint, search_w, Some(Icon::Search));
         if r.changed() && !matches!(self.page, Page::Aplicaciones | Page::Historial | Page::Actividad) { self.go(Page::Actividad); }
         if kit::icon_button(ui, Icon::Command, "Paleta de comandos (Ctrl+K)").clicked() { self.palette = Some(PaletteState { query: String::new(), sel: 0, opened: Instant::now() }); }
+        // Botones de ventana como los de Glint (title_bar.rs con WindowDots): puntos de 13 px en huecos de 34 px;
+        // al pasar el ratón por el grupo, los tres muestran su signo (×, −, □) en negro al 65 %.
+        let close_tip = if self.settings.close_to_tray { "Cerrar a la bandeja" } else { "Cerrar" };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(sp(1.5));
+            let group = Rect::from_min_max(pos2(ui.max_rect().right() - sp(1.5) - 34.0 * 3.0, bar.top()), pos2(ui.max_rect().right(), bar.bottom()));
+            let group_hover = ui.rect_contains_pointer(group);
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             for kind in [2u8, 1, 0] {
-                let (r, resp) = ui.allocate_exact_size(vec2(46.0, 32.0), Sense::click());
-                let hov = resp.hovered();
-                if hov { ui.painter().rect_filled(r, th::RADIUS, if kind == 2 { Color32::from_rgb(196, 43, 28) } else { tk.hover }); }
+                let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+                let own = match kind { 0 => Color32::from_rgb(0xfe, 0xbc, 0x2e), 1 => Color32::from_rgb(0x28, 0xc8, 0x40), _ => Color32::from_rgb(0xff, 0x5f, 0x57) };
+                let col = if focused || group_hover { own } else { alpha(tk.foreground, 0.22) };
                 let c = r.center();
-                let col = if hov && kind == 2 { Color32::WHITE } else { tk.foreground };
-                let st = Stroke::new(1.0_f32, col);
-                match kind {
-                    0 => { ui.painter().line_segment([pos2(c.x - 5.0, c.y), pos2(c.x + 5.0, c.y)], st); }
-                    1 => { ui.painter().rect_stroke(Rect::from_center_size(c, Vec2::splat(9.5)), 1.5, st); }
-                    _ => { ui.painter().line_segment([pos2(c.x - 5.0, c.y - 5.0), pos2(c.x + 5.0, c.y + 5.0)], st); ui.painter().line_segment([pos2(c.x + 5.0, c.y - 5.0), pos2(c.x - 5.0, c.y + 5.0)], st); }
+                ui.painter().circle_filled(c, 6.5, col);
+                if resp.is_pointer_button_down_on() { ui.painter().circle_filled(c, 6.5, alpha(Color32::BLACK, 0.15)); }
+                if group_hover {
+                    let st = Stroke::new(1.2_f32, alpha(Color32::BLACK, 0.65));
+                    match kind {
+                        0 => { ui.painter().line_segment([pos2(c.x - 3.2, c.y), pos2(c.x + 3.2, c.y)], st); }
+                        1 => {
+                            if maximized {
+                                ui.painter().rect_stroke(Rect::from_center_size(c + vec2(-0.8, 0.8), Vec2::splat(4.4)), 0.6, st);
+                                ui.painter().line_segment([pos2(c.x - 1.0, c.y - 3.0), pos2(c.x + 3.0, c.y - 3.0)], st);
+                                ui.painter().line_segment([pos2(c.x + 3.0, c.y - 3.0), pos2(c.x + 3.0, c.y + 1.0)], st);
+                            } else { ui.painter().rect_stroke(Rect::from_center_size(c, Vec2::splat(5.6)), 0.8, st); }
+                        }
+                        _ => {
+                            ui.painter().line_segment([pos2(c.x - 3.0, c.y - 3.0), pos2(c.x + 3.0, c.y + 3.0)], st);
+                            ui.painter().line_segment([pos2(c.x + 3.0, c.y - 3.0), pos2(c.x - 3.0, c.y + 3.0)], st);
+                        }
+                    }
                 }
-                let tip = ["Minimizar", "Maximizar", if self.settings.close_to_tray { "Cerrar a la bandeja" } else { "Cerrar" }][kind as usize];
+                let tip = ["Minimizar", if maximized { "Restaurar" } else { "Maximizar" }, close_tip][kind as usize];
                 if resp.on_hover_text(tip).clicked() {
                     match kind {
                         0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                        1 => { let m = ctx.input(|i| i.viewport().maximized.unwrap_or(false)); ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!m)); }
+                        1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
                         _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                     }
                 }

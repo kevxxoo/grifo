@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.2.0";
+pub const VERSION: &str = "1.3.0";
 pub const UPDATE_REPO: &str = "kevxxoo/grifo";
 
 #[derive(Clone, Default, Debug)]
@@ -127,9 +127,11 @@ mod etw {
     }
     pub fn spawn() {
         std::thread::spawn(|| unsafe {
-            let name: Vec<u16> = format!("GrifoNet{}\0", std::process::id()).encode_utf16().collect();
+            // Nombre fijo: si quedó una sesión vieja (cierre forzado), se detiene y se vuelve a crear,
+            // así no se acumulan sesiones de ETW (Windows admite pocas a la vez).
+            let name: Vec<u16> = "GrifoNet\0".encode_utf16().collect();
             let props_size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>();
-            let mut buf = vec![0u8; props_size + name.len() * 2 + 64];
+            let mut buf = vec![0u8; props_size + name.len() * 2 + 1024];
             let props = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
             (*props).Wnode.BufferSize = buf.len() as u32;
             (*props).Wnode.Flags = 0x0002_0000; // WNODE_FLAG_TRACED_GUID
@@ -141,7 +143,13 @@ mod etw {
             (*props).LoggerNameOffset = props_size as u32;
             std::ptr::copy_nonoverlapping(name.as_ptr(), buf.as_mut_ptr().add(props_size) as *mut u16, name.len());
             let mut handle: CONTROLTRACE_HANDLE = CONTROLTRACE_HANDLE { Value: 0 };
-            let rc = StartTraceW(&mut handle, name.as_ptr(), props);
+            let mut rc = StartTraceW(&mut handle, name.as_ptr(), props);
+            if rc == 183 {
+                let snapshot = buf.clone();
+                let _ = ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, name.as_ptr(), props, EVENT_TRACE_CONTROL_STOP);
+                buf.copy_from_slice(&snapshot);
+                rc = StartTraceW(&mut handle, name.as_ptr(), buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES);
+            }
             if rc != 0 { return; } // sin administrador: ETW_OK queda false y la UI lo explica
             let guid = GUID { data1: 0x7dd42a49, data2: 0x5329, data3: 0x4832, data4: [0x8d, 0xfd, 0x43, 0xd9, 0x79, 0x15, 0x3a, 0x88] };
             let rc = EnableTraceEx2(handle, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE as u8, 0x30, 0, 0, std::ptr::null());
@@ -304,7 +312,7 @@ pub fn apply_effect(app: &str, path: &str, eff: Eff) -> Vec<String> {
             match r {
                 Ok(o) => {
                     let mut t = Vec::new();
-                    if eff.ul_kbps > 0 { t.push(format!("subida ≤ {} kbps", eff.ul_kbps)); }
+                    if eff.ul_kbps > 0 { t.push(format!("subida máx. {} kbps", eff.ul_kbps)); }
                     if let Some(d) = eff.dscp { if o != "solo-limite" { t.push(format!("prioridad DSCP {d}")); } }
                     notes.push(format!("{app}: {} con QoS.", t.join(" y ")));
                 }

@@ -99,8 +99,8 @@ impl Rule {
     pub fn summary(&self) -> String {
         let mut v = Vec::new();
         if self.blocked { v.push("Bloqueada".to_string()); }
-        if self.ul_kbps > 0 { v.push(format!("Subida ≤ {} kbps", self.ul_kbps)); }
-        if self.dl_kbps > 0 { v.push(format!("Bajada ≤ {} kbps (solo guardada)", self.dl_kbps)); }
+        if self.ul_kbps > 0 { v.push(format!("Subida máx. {} kbps", self.ul_kbps)); }
+        if self.dl_kbps > 0 { v.push(format!("Bajada máx. {} kbps (solo guardada)", self.dl_kbps)); }
         if self.priority != "Normal" { v.push(format!("Prioridad {}", self.priority)); }
         if v.is_empty() { v.push("Sin acciones".into()); }
         if self.sched_on { v.push(format!("{}–{}", self.from, self.to)); }

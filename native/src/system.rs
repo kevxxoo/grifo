@@ -67,11 +67,41 @@ pub fn open_url(url: &str) {
     quiet(&mut c);
     let _ = c.spawn();
 }
+/// Reabre Grifo elevado (UAC) y cierra esta copia para que la nueva pueda quedarse con la instancia única.
 pub fn relaunch_as_admin() {
     #[cfg(windows)]
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = crate::backend::powershell(&format!("Start-Process -FilePath '{}' -Verb RunAs", exe.to_string_lossy()));
+    unsafe {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        let Ok(exe) = std::env::current_exe() else { return };
+        let w = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+        let (verb, file, args) = (w("runas"), w(&exe.to_string_lossy()), w("--elevated"));
+        let r = ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), 1);
+        if r as isize > 32 {
+            crate::core::core().save_all();
+            std::process::exit(0);
+        } else {
+            crate::core::core().notify("Windows no dio permisos de administrador (se canceló el aviso de UAC).", true);
+        }
     }
+}
+/// Abre la ventana de Propiedades de Windows del archivo.
+pub fn properties(path: &str) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+        if path.is_empty() { return; }
+        let verb: Vec<u16> = "properties".encode_utf16().chain([0]).collect();
+        let file: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_INVOKEIDLIST;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.nShow = 1;
+        ShellExecuteExW(&mut info);
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 // ================= Bandeja =================
@@ -210,7 +240,16 @@ mod tray {
     pub fn single_instance() -> bool {
         unsafe {
             let name = wide("Local\\GrifoSingleInstance");
-            let h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            // Al reabrir como administrador, la copia anterior tarda un momento en cerrarse: esperar hasta 6 s.
+            let elevated = std::env::args().any(|a| a == "--elevated");
+            let mut h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            let mut tries = 0;
+            while elevated && !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS && tries < 30 {
+                CloseHandle(h);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+                tries += 1;
+            }
             if !h.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
                 let class = wide("GrifoTrayWindow");
                 let other = FindWindowW(class.as_ptr(), std::ptr::null());

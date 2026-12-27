@@ -379,7 +379,7 @@ pub fn area_chart(ui: &mut Ui, height: f32, data: &[(u64, u64)], units: usize, e
         let i = (((p.x - rect.left()) / rect.width()) * (data.len() - 1) as f32).round().clamp(0.0, (data.len() - 1) as f32) as usize;
         let x = pt(i, 0).x;
         ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, tk.input));
-        resp.on_hover_text(format!("↓ {}   ↑ {}", crate::backend::fmt_speed(data[i].0, units), crate::backend::fmt_speed(data[i].1, units)));
+        resp.on_hover_text(format!("Bajada {}   Subida {}", crate::backend::fmt_speed(data[i].0, units), crate::backend::fmt_speed(data[i].1, units)));
     }
 }
 /// Barras apiladas bajada/subida con etiquetas debajo.
@@ -409,7 +409,7 @@ pub fn bar_chart(ui: &mut Ui, height: f32, values: &[[u64; 2]], labels: &[String
     }
     if let Some(i) = hovered {
         let v = values[i];
-        resp.on_hover_text(format!("{}\n↓ {}   ↑ {}", labels.get(i).cloned().unwrap_or_default(), crate::backend::fmt_bytes(v[0]), crate::backend::fmt_bytes(v[1])));
+        resp.on_hover_text(format!("{}\nBajada {}   Subida {}", labels.get(i).cloned().unwrap_or_default(), crate::backend::fmt_bytes(v[0]), crate::backend::fmt_bytes(v[1])));
     }
 }
 /// Barra de progreso fina (cuotas).
