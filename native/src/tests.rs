@@ -141,7 +141,7 @@ mod render {
         }
         let out = last.unwrap();
         let prims = ctx.tessellate(out.shapes, 1.0);
-        let img = raster(&prims, &texs, w as usize, h as usize, 1.0, crate::theme::t().chrome);
+        let img = raster(&prims, &texs, w as usize, h as usize, 1.0, Color32::from_rgb(23, 28, 38));
         let mut buf = image::RgbaImage::new(w as u32, h as u32);
         for (i, p) in img.iter().enumerate() { buf.put_pixel((i % w as usize) as u32, (i / w as usize) as u32, image::Rgba([p[0].min(255.0) as u8, p[1].min(255.0) as u8, p[2].min(255.0) as u8, 255])); }
         let dir = std::env::var("GRIFO_SHOTS").unwrap_or_else(|_| "/tmp".into());
@@ -170,4 +170,50 @@ fn render() {
         if std::env::var("GRIFO_DIALOG").is_ok() { app.dialog = Some(crate::Dialog::Rule(Rule { app: "uTorrent".into(), path: "C:\\Program Files\\uTorrent\\uTorrent.exe".into(), ul_kbps: 512, sched_on: true, ..Default::default() }, true)); }
         render::shot(&mut app, &format!("{n}{}", if light { "-claro" } else { "" }), 1360.0, 860.0);
     }
+}
+
+#[test]
+fn nombres_amigables() {
+    // wgservice de ExpressVPN y genérico
+    let (n, d) = product_name("wgservice", r"C:\Program Files (x86)\ExpressVPN\services\wgservice.exe", "", "");
+    assert_eq!(n, "ExpressVPN (WireGuard)"); assert_eq!(d, "wgservice");
+    assert_eq!(product_name("wgservice", r"C:\WireGuard\wgservice.exe", "", "").0, "WireGuard");
+    // ProductName manda; descripción genérica no
+    assert_eq!(product_name("firefox", r"C:\Firefox\firefox.exe", "Firefox", "Firefox").0, "Firefox");
+    assert_eq!(product_name("algo", r"C:\algo.exe", "Microsoft Windows Operating System", "Host Process for Windows Services").0, "algo");
+    assert_eq!(product_name("Telegram", r"C:\Telegram.exe", "", "").0, "Telegram");
+    // svchost por servicio
+    let (n, d) = svchost_name(&[("wuauserv".into(), "Windows Update".into())]);
+    assert_eq!(n, "Windows Update"); assert_eq!(d, "svchost · wuauserv");
+    let (n, d) = svchost_name(&[("Dnscache".into(), "Cliente DNS".into()), ("Dhcp".into(), "Cliente DHCP".into()), ("NlaSvc".into(), "".into())]);
+    assert_eq!(n, "Cliente DNS +2 servicios"); assert!(d.contains("Dnscache, Dhcp, NlaSvc"));
+    assert_eq!(svchost_name(&[]).0, "Servicios de Windows");
+    // Cada svchost es su fila; el resto agrupa por ruta
+    let a = ProcInfo::simple("svchost", r"C:\Windows\System32\svchost.exe");
+    assert_ne!(a.row_key(100), a.row_key(200));
+    let b = ProcInfo::simple("chrome", r"C:\Chrome\chrome.exe");
+    assert_eq!(b.row_key(100), b.row_key(200));
+}
+
+
+#[test]
+fn iconos_cadena_completa() {
+    // Rutas de servicio con variables, comillas y argumentos.
+    std::env::set_var("SystemRoot", r"C:\Windows");
+    assert_eq!(parse_binary_path(r"%SystemRoot%\System32\svchost.exe -k netsvcs -p"), r"C:\Windows\System32\svchost.exe");
+    assert_eq!(parse_binary_path(r#""C:\Program Files (x86)\ExpressVPN\services\wgservice.exe" --run"#),
+        r"C:\Program Files (x86)\ExpressVPN\services\wgservice.exe");
+    assert_eq!(parse_binary_path(r"C:\Windows\System32\spoolsv.exe"), r"C:\Windows\System32\spoolsv.exe");
+    assert_eq!(parse_binary_path(r"%SystemRoot%\System32\qmgr.dll"), r"C:\Windows\System32\qmgr.dll");
+    // Recurso por tipo y binario conocido para servicios sin logo propio.
+    assert!(service_resource("spooler").unwrap().contains("imageres.dll\t-51"));
+    assert!(service_resource("dnscache").unwrap().contains("imageres.dll\t-25"));
+    assert!(service_resource("mpssvc").unwrap().contains("imageres.dll\t-78"));
+    assert!(known_service_binary("dosvc").unwrap().ends_with(r"System32\dosvc.dll"));
+    // Candidatos sin duplicados, uno por línea.
+    let joined = join_icon_candidates([r"C:\a.exe".into(), r"c:\A.EXE".into(), r"C:\b.dll".into()]);
+    assert_eq!(joined.lines().count(), 2);
+    // Avatar final: inicial digna, nunca cuadrado genérico.
+    assert_eq!(crate::initials("Cola de impresión"), "C");
+    assert_eq!(crate::initials("Óptima"), "Ó");
 }

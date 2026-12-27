@@ -87,8 +87,8 @@ impl Core {
         while self.ring.len() > RING { self.ring.pop_front(); }
         let mut live: HashSet<&str> = HashSet::new();
         for a in &snap.apps {
-            let key = if a.path.is_empty() { a.name.clone() } else { a.path.clone() };
-            live.insert(&a.path);
+            let key = a.key.clone();
+            live.insert(&a.key);
             self.names.insert(key.clone(), a.name.clone());
             let r = self.app_ring.entry(key).or_default();
             r.push_back((a.dl, a.ul));
@@ -155,7 +155,7 @@ impl Core {
                 zone: if backend::remote_is_lan(&c.remote) { "Red local".into() } else { "Internet".into() },
                 action: if blocked { "bloqueada".into() } else { "permitida".into() } });
         }
-        if self.seen.len() > 50_000 { self.seen.clear(); }
+        if self.seen.len() > 10_000 { self.seen.clear(); }
     }
     fn flush_history(&mut self) {
         if !self.hist_buf.is_empty() { store::append_history(&self.today.day, &self.hist_buf); self.hist_buf.clear(); }

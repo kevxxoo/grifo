@@ -315,7 +315,7 @@ pub fn dialog(ctx: &egui::Context, id: &str, title: &str, width: f32, add: impl 
     let mut open = true;
     egui::Area::new(id.with("veil")).order(egui::Order::Foreground).fixed_pos(screen.min).interactable(true).show(ctx, |ui| {
         let resp = ui.allocate_rect(screen, Sense::click());
-        ui.painter().rect_filled(screen, 0.0, alpha(Color32::BLACK, (if tk.dark { 0.5 } else { 0.28 }) * k));
+        ui.painter().rect_filled(screen.shrink(0.5), th::window_radius(ctx), alpha(Color32::BLACK, (if tk.dark { 0.5 } else { 0.28 }) * k));
         if resp.clicked() { open = false; }
     });
     let pos = pos2(screen.center().x - width / 2.0, screen.top() + screen.height() * 0.18 + (1.0 - k) * 10.0);

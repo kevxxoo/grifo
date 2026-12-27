@@ -191,7 +191,62 @@ pub const RADIUS_ROW: f32 = 6.0;
 pub const RADIUS_TILE: f32 = 8.0;
 pub const RADIUS_BAR: f32 = 10.0;
 pub const PILL: f32 = 999.0;
+/// Esquinas de ventana estilo Mac (radio generoso, no el pequeño de
+/// Windows 11): programa e instalador se recortan de verdad con este radio.
+pub const WINDOW_RADIUS: f32 = 20.0;
 pub fn r(v: f32) -> Rounding { Rounding::same(v) }
+pub fn window_radius(ctx: &egui::Context) -> f32 {
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) { 0.0 } else { WINDOW_RADIUS }
+}
+/// Fondo exterior de la ventana: cristal chrome con esquinas Mac y borde
+/// fino. Lo de dentro pinta transparente para no tapar las esquinas.
+pub fn paint_window_background(p: &egui::Painter, rect: egui::Rect, radius: f32) {
+    let tk = t();
+    let rect = rect.shrink(0.5);
+    p.rect(rect, radius, tk.chrome, Stroke::new(1.0_f32, tk.border));
+    // Brillo superior de cristal, solo en el borde de arriba.
+    if radius > 0.0 {
+        let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + 1.0));
+        p.rect_filled(top.shrink2(egui::vec2(radius * 0.7, 0.0)), 0.0, alpha(Color32::WHITE, if tk.dark { 0.10 } else { 0.55 }));
+    }
+}
+/// Recorte nativo de la ventana con esquinas redondas estilo Mac.
+/// Solo se reaplica si cambia tamaño, escala o maximizado: cero coste
+/// en reposo. Al maximizar se quita el recorte (ventana completa).
+#[cfg(windows)]
+pub fn apply_mac_corners(frame: &eframe::Frame, ctx: &egui::Context) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::cell::Cell;
+    thread_local! {
+        static LAST: Cell<(isize, i32, i32, i32, bool)> = const { Cell::new((0, 0, 0, 0, false)) };
+    }
+    let Ok(handle) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(win) = handle.as_raw() else { return };
+    let hwnd = win.hwnd.get() as *mut core::ffi::c_void;
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let radius = (WINDOW_RADIUS * ctx.pixels_per_point()).round() as i32;
+    unsafe {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+        let mut rect: RECT = std::mem::zeroed();
+        if GetClientRect(hwnd, &mut rect) == 0 { return; }
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w <= 0 || h <= 0 { return; }
+        let key = (hwnd as isize, w, h, radius, maximized);
+        if LAST.with(|last| last.get()) == key { return; }
+        if maximized {
+            SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+        } else {
+            let region = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
+            if region.is_null() { return; }
+            if SetWindowRgn(hwnd, region, 1) == 0 { DeleteObject(region as _); return; }
+        }
+        LAST.with(|last| last.set(key));
+    }
+}
+#[cfg(not(windows))]
+pub fn apply_mac_corners(_frame: &eframe::Frame, _ctx: &egui::Context) {}
 
 // Tipografía: rem = 16 px como Glint; XXS 0,6875 · XS 0,75 · SM 0,875 rem.
 pub const XXS: f32 = 11.0;

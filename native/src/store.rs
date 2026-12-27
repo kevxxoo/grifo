@@ -66,7 +66,7 @@ pub fn load_settings() -> Settings {
     if p.exists() { return read_json(p); }
     // Migración desde v1.1 (accent.txt)
     let mut s = Settings::default();
-    if let Ok(v) = std::fs::read_to_string(data_dir().join("accent.txt")) { if let Ok(i) = v.trim().parse::<usize>() { s.accent = i % 6; } }
+    if let Ok(v) = std::fs::read_to_string(data_dir().join("accent.txt")) { if let Ok(i) = v.trim().parse::<usize>() { s.accent = i % 7; } }
     s
 }
 pub fn save_settings(s: &Settings) { write_json(data_dir().join("settings.json"), s) }
