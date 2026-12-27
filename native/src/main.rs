@@ -101,7 +101,7 @@ pub struct Grifo {
     pub update_text: String, pub update_url: Option<String>, pub update_rx: Option<Receiver<(String, Option<String>)>>,
     pub icons: HashMap<String, Option<egui::TextureHandle>>, pub logo: Option<egui::TextureHandle>,
     pub started: Instant, pub autostart_real: Option<bool>, pub sys_light: Option<bool>, pub last_sys_check: Instant,
-    pub fonts_ready: bool, pub demo_seen: bool, pub snoozed: Vec<String>, pub expanded: std::collections::HashSet<String>,
+    pub fonts_ready: bool, pub demo_seen: bool, pub last_seq: u64, pub style_key: (bool, usize, usize, bool), pub snoozed: Vec<String>, pub expanded: std::collections::HashSet<String>,
 }
 
 impl Grifo {
@@ -115,7 +115,7 @@ impl Grifo {
             hist_day: 0, hist_zone: 0, hist_search: String::new(), hist_cache: None, apps_search: String::new(),
             update_text: "Sin comprobar todavía.".into(), update_url: None, update_rx: None,
             icons: HashMap::new(), logo: None, started: Instant::now(), autostart_real: None, sys_light: system::system_light(),
-            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, snoozed: Vec::new(), expanded: Default::default() }
+            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, last_seq: u64::MAX, style_key: (false, usize::MAX, usize::MAX, false), snoozed: Vec::new(), expanded: Default::default() }
     }
     pub fn go(&mut self, p: Page) {
         if p == self.page { return; }
@@ -188,7 +188,7 @@ fn extract_icon_rgba(path: &str) -> Option<(usize, usize, Vec<u8>)> {
         // Primero el icono de 48 px del propio .exe (nítido en pantallas con escala); si no, el del shell.
         let mut h: HICON = std::ptr::null_mut();
         let mut id = 0u32;
-        let n = PrivateExtractIconsW(wide.as_ptr(), 0, 48, 48, &mut h, &mut id, 1, 0);
+        let n = PrivateExtractIconsW(wide.as_ptr(), 0, 32, 32, &mut h, &mut id, 1, 0);
         if n == 0 || n == u32::MAX || h.is_null() {
             let mut sfi: SHFILEINFOW = std::mem::zeroed();
             let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
@@ -297,16 +297,22 @@ impl Grifo {
                 self.logo = Some(ctx.load_texture("grifo-logo", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
             }
         }
-        self.sync();
+        // Como Glint (retenido): sin datos nuevos no se clona estado ni se
+        // repinta en bucle. La sincronización solo ocurre con instantánea
+        // nueva (1 s visible); la interacción repinta por egui al momento.
+        let seq = core().snap.seq;
+        if seq != self.last_seq { self.last_seq = seq; self.sync(); }
         if self.selected.is_empty() { if let Some(a) = self.snap.apps.first() { self.selected = a.path.clone(); } }
         // Tema: claro / oscuro / sistema (se vuelve a leer cada 20 s)
         if self.last_sys_check.elapsed() > Duration::from_secs(20) { self.sys_light = system::system_light(); self.last_sys_check = Instant::now(); }
         let sys = ctx.system_theme().map(|t| t == egui::Theme::Light).or(self.sys_light).unwrap_or(false);
-        th::set_light(match self.settings.theme { 0 => true, 1 => false, _ => sys });
+        let light = match self.settings.theme { 0 => true, 1 => false, _ => sys };
+        th::set_light(light);
         th::set_accent(self.settings.accent);
         th::set_motion(self.settings.motion);
         th::set_compact(self.settings.compact);
-        th::apply_style(ctx);
+        let key = (light, self.settings.accent, self.settings.motion, self.settings.compact);
+        if key != self.style_key { self.style_key = key; th::apply_style(ctx); }
         // Actualizaciones
         if let Some(rx) = &self.update_rx { if let Ok((t, u)) = rx.try_recv() { self.update_text = t; self.update_url = u; self.update_rx = None; } }
         if self.settings.check_updates && self.update_rx.is_none() && self.update_text == "Sin comprobar todavía." && self.started.elapsed() > Duration::from_millis(1500) { self.start_update_check(); }
@@ -316,15 +322,22 @@ impl Grifo {
             if real != self.settings.autostart && cfg!(windows) { let mut s = self.settings.clone(); s.autostart = real; core().update_settings(s); }
         }
         // Bandeja
-        if core::SHOW_REQ.swap(false, Ordering::Relaxed) { ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true)); ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
+        if core::SHOW_REQ.swap(false, Ordering::Relaxed) { crate::backend::UI_VISIBLE.store(true, Ordering::Relaxed); ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true)); ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
         if ctx.input(|i| i.viewport().close_requested()) && self.settings.close_to_tray && cfg!(windows) && !core::EXIT_REQ.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)); crate::backend::UI_VISIBLE.store(false, Ordering::Relaxed);
             core().save_runtime();
         }
         self.shortcuts(ctx);
         if self.dialog.is_none() { if let Some((p, n)) = self.pending.iter().find(|(p, _)| !self.snoozed.contains(p)).cloned() { self.dialog = Some(Dialog::Ask(p, n)); } }
-        ctx.request_repaint_after(Duration::from_millis(500));
+        // Sin bucle de repintado: el siguiente fotograma llega con la
+        // instantánea nueva o con interacción/animación de egui. Solo se
+        // programa despertar para avisos que caducan y chequeos diferidos.
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        crate::backend::UI_VISIBLE.store(!minimized, Ordering::Relaxed);
+        if minimized { ctx.request_repaint_after(Duration::from_secs(5)); return; }
+        if !self.notices.is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
+        else if self.started.elapsed() < Duration::from_secs(3) { ctx.request_repaint_after(Duration::from_millis(400)); }
 
         self.rail(ctx);
         egui::CentralPanel::default().frame(egui::Frame::none().fill(t().chrome)).show(ctx, |ui| {
@@ -754,7 +767,7 @@ fn main() -> eframe::Result {
     if !system::single_instance() { return Ok(()); }
     let settings = core().settings.clone();
     th::set_windows_accent(system::windows_accent());
-    core::start(|| { if let Some(c) = CTX.get() { c.request_repaint(); } });
+    core::start(|| { if crate::backend::UI_VISIBLE.load(Ordering::Relaxed) { if let Some(c) = CTX.get() { c.request_repaint(); } } });
     system::spawn_tray();
     let hidden = tray_start && settings.start_hidden && cfg!(windows);
     let options = eframe::NativeOptions {

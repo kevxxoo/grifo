@@ -155,7 +155,7 @@ impl Core {
                 zone: if backend::remote_is_lan(&c.remote) { "Red local".into() } else { "Internet".into() },
                 action: if blocked { "bloqueada".into() } else { "permitida".into() } });
         }
-        if self.seen.len() > 50_000 { self.seen.clear(); }
+        if self.seen.len() > 10_000 { self.seen.clear(); }
     }
     fn flush_history(&mut self) {
         if !self.hist_buf.is_empty() { store::append_history(&self.today.day, &self.hist_buf); self.hist_buf.clear(); }

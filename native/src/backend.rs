@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.2";
+pub const VERSION: &str = "1.3.3";
 pub const UPDATE_REPO: &str = "kevxxoo/grifo";
 
 #[derive(Clone, Default, Debug)]
@@ -54,16 +54,6 @@ pub fn safe_path(path: &str) -> bool {
     !path.is_empty() && !path.chars().any(|c| matches!(c, '\'' | '"' | ';' | '`' | '$' | '&' | '|' | '<' | '>' | '\n' | '\r'))
 }
 
-const SNAPSHOT_PS: &str = r#"
-$ErrorActionPreference='SilentlyContinue'
-$procs=@{}; Get-Process | ForEach-Object { $p=''; try{$p=$_.Path}catch{}; $procs[[string]$_.Id]=@{name=$_.ProcessName;path=$p} }
-$conns=@()
-Get-NetTCPConnection | ForEach-Object { $conns+=@{proto='TCP';local="$($_.LocalAddress):$($_.LocalPort)";remote="$($_.RemoteAddress):$($_.RemotePort)";state=[string]$_.State;pid=[int]$_.OwningProcess} }
-Get-NetUDPEndpoint | ForEach-Object { $conns+=@{proto='UDP';local="$($_.LocalAddress):$($_.LocalPort)";remote='';state='Bound';pid=[int]$_.OwningProcess} }
-$rx=0;$tx=0; Get-NetAdapterStatistics | ForEach-Object { $rx+=[uint64]$_.ReceivedBytes; $tx+=[uint64]$_.SentBytes }
-$admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-@{admin=[bool]$admin;rx=[uint64]$rx;tx=[uint64]$tx;procs=$procs;conns=$conns} | ConvertTo-Json -Depth 5 -Compress
-"#;
 
 // ===== Red local vs Internet =====
 pub fn is_private_v4(o: [u8; 4]) -> bool {
@@ -94,6 +84,9 @@ pub fn meaningful_remote(remote: &str) -> bool {
 // Valor: [bajada, subida, bajada LAN, subida LAN]
 static ETW_BYTES: std::sync::Mutex<Option<HashMap<u32, [u64; 4]>>> = std::sync::Mutex::new(None);
 pub static ETW_OK: AtomicBool = AtomicBool::new(false);
+/// La ventana está visible (no minimizada ni en bandeja). Como Glint: sin
+/// ventana no hay repintado y la medición baja a ritmo de fondo.
+pub static UI_VISIBLE: AtomicBool = AtomicBool::new(true);
 fn etw_drain() -> HashMap<u32, [u64; 4]> { ETW_BYTES.lock().map(|mut g| g.take().unwrap_or_default()).unwrap_or_default() }
 
 #[cfg(windows)]
@@ -171,26 +164,21 @@ fn spawn_etw() { etw::spawn(); }
 #[cfg(not(windows))]
 fn spawn_etw() {}
 
-pub fn group_apps(data: &Value, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (Vec<AppRow>, Vec<Conn>) {
-    let procs = data["procs"].as_object().cloned().unwrap_or_default();
+
+pub struct RawConn { pub proto: &'static str, pub local: String, pub remote: String, pub state: &'static str, pub pid: i64 }
+
+pub fn group_raw(procs: &HashMap<i64, (String, String)>, raw: Vec<RawConn>, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (Vec<AppRow>, Vec<Conn>) {
     let mut by: HashMap<String, AppRow> = HashMap::new();
-    let mut out = Vec::new();
-    let info = |pid: i64| {
-        let p = procs.get(&pid.to_string());
-        (p.and_then(|v| v["name"].as_str()).unwrap_or("Sistema").to_string(), p.and_then(|v| v["path"].as_str()).unwrap_or("").to_string())
-    };
-    if let Some(conns) = data["conns"].as_array() {
-        for c in conns {
-            let pid = c["pid"].as_i64().unwrap_or(0);
-            let (name, path) = info(pid);
-            let key = if path.is_empty() { name.clone() } else { path.clone() };
-            let e = by.entry(key).or_insert_with(|| AppRow { name: name.clone(), path: path.clone(), pid, ..Default::default() });
-            e.conns += 1;
-            if c["state"].as_str() == Some("Established") { e.established += 1; }
-            let remote = c["remote"].as_str().unwrap_or("");
-            if meaningful_remote(remote) && e.remotes.len() < 6 && !e.remotes.iter().any(|r| r == remote) { e.remotes.push(remote.into()); }
-            out.push(Conn { app: name, path, pid, proto: c["proto"].as_str().unwrap_or("").into(), local: c["local"].as_str().unwrap_or("").into(), remote: remote.into(), state: c["state"].as_str().unwrap_or("").into() });
-        }
+    let mut out = Vec::with_capacity(raw.len());
+    let info = |pid: i64| procs.get(&pid).cloned().unwrap_or_else(|| ("Sistema".into(), String::new()));
+    for c in raw {
+        let (name, path) = info(c.pid);
+        let key = if path.is_empty() { name.clone() } else { path.clone() };
+        let e = by.entry(key).or_insert_with(|| AppRow { name: name.clone(), path: path.clone(), pid: c.pid, ..Default::default() });
+        e.conns += 1;
+        if c.state == "Established" { e.established += 1; }
+        if meaningful_remote(&c.remote) && e.remotes.len() < 6 && !e.remotes.iter().any(|r| r == &c.remote) { e.remotes.push(c.remote.clone()); }
+        out.push(Conn { app: name, path, pid: c.pid, proto: c.proto.into(), local: c.local, remote: c.remote, state: c.state.into() });
     }
     for (pid, b) in traffic {
         let (name, path) = info(*pid as i64);
@@ -204,6 +192,31 @@ pub fn group_apps(data: &Value, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (V
     ordenar_actividad(&mut apps);
     out.sort_by(|a, b| a.app.cmp(&b.app));
     (apps, out)
+}
+
+#[allow(dead_code)]
+pub fn group_apps(data: &Value, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (Vec<AppRow>, Vec<Conn>) {
+    let mut procs: HashMap<i64, (String, String)> = HashMap::new();
+    if let Some(obj) = data["procs"].as_object() {
+        for (pid, v) in obj {
+            if let Ok(pid) = pid.parse::<i64>() {
+                procs.insert(pid, (v["name"].as_str().unwrap_or("Sistema").into(), v["path"].as_str().unwrap_or("").into()));
+            }
+        }
+    }
+    let mut raw = Vec::new();
+    if let Some(conns) = data["conns"].as_array() {
+        for c in conns {
+            raw.push(RawConn {
+                proto: if c["proto"].as_str() == Some("UDP") { "UDP" } else { "TCP" },
+                local: c["local"].as_str().unwrap_or("").into(),
+                remote: c["remote"].as_str().unwrap_or("").into(),
+                state: match c["state"].as_str() { Some("Established") => "Established", Some("Listen") => "Listen", Some("Bound") => "Bound", _ => "Other" },
+                pid: c["pid"].as_i64().unwrap_or(0),
+            });
+        }
+    }
+    group_raw(&procs, raw, traffic, dt)
 }
 
 
@@ -261,7 +274,121 @@ pub fn demo_snapshot(seq: u64) -> Snapshot {
         session_rx: 187_000_000 + seq * rx, session_tx: 37_000_000 + seq * tx, demo: true, apps, conns, seq, took_ms: 4, ..Default::default() }
 }
 
-/// Hilo de medición: entrega una instantánea cada ~1,5 s a `sink`.
+// ===== Instantánea nativa (sin PowerShell) =====
+// Antes cada ciclo lanzaba PowerShell (Get-Process + Get-NetTCPConnection +
+// Get-NetUDPEndpoint + JSON): en el i3 de Kevin tardaba ~3,6 s, o sea CPU
+// constante solo midiendo. Ahora se leen las tablas del sistema con
+// iphlpapi (GetExtendedTcpTable/UdpTable, GetIfTable2) y la ruta de cada
+// proceso una sola vez (caché por PID): milisegundos por ciclo, como Glint.
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::Foundation::CloseHandle;
+
+    fn port(v: u32) -> u16 { u16::from_be((v & 0xffff) as u16) }
+    fn ip4(v: u32) -> String { let b = v.to_ne_bytes(); format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]) }
+    fn ip6(b: &[u8; 16]) -> String { std::net::Ipv6Addr::from(*b).to_string() }
+    fn state(v: u32) -> &'static str {
+        match v { 2 => "Listen", 5 => "Established", 1 => "Closed", 3 => "SynSent", 4 => "SynReceived",
+            6 => "FinWait1", 7 => "FinWait2", 8 => "CloseWait", 9 => "Closing", 10 => "LastAck", 11 => "TimeWait", 12 => "DeleteTcb", _ => "Other" }
+    }
+    unsafe fn table<T>(get: unsafe extern "system" fn(*mut core::ffi::c_void, *mut u32, i32, u32, i32, u32) -> u32, af: u32, class: i32) -> Vec<u8> {
+        let mut size = 0u32;
+        let _ = get(std::ptr::null_mut(), &mut size, 0, af, class, 0);
+        if size == 0 { return Vec::new(); }
+        let mut buf = vec![0u8; size as usize + 1024];
+        let mut sz = buf.len() as u32;
+        if get(buf.as_mut_ptr() as *mut _, &mut sz, 0, af, class, 0) != 0 { return Vec::new(); }
+        let _ = std::marker::PhantomData::<T>;
+        buf
+    }
+    pub fn conns() -> Vec<RawConn> {
+        let mut out = Vec::new();
+        unsafe {
+            // TCP IPv4
+            let buf = table::<MIB_TCPROW_OWNER_PID>(GetExtendedTcpTable, AF_INET as u32, TCP_TABLE_OWNER_PID_ALL);
+            if buf.len() >= 4 {
+                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap()) as usize;
+                let rows = std::slice::from_raw_parts(buf.as_ptr().add(4) as *const MIB_TCPROW_OWNER_PID, n.min((buf.len() - 4) / std::mem::size_of::<MIB_TCPROW_OWNER_PID>()));
+                for r in rows {
+                    out.push(RawConn { proto: "TCP", local: format!("{}:{}", ip4(r.dwLocalAddr), port(r.dwLocalPort)),
+                        remote: format!("{}:{}", ip4(r.dwRemoteAddr), port(r.dwRemotePort)), state: state(r.dwState), pid: r.dwOwningPid as i64 });
+                }
+            }
+            // TCP IPv6
+            let buf = table::<MIB_TCP6ROW_OWNER_PID>(GetExtendedTcpTable, AF_INET6 as u32, TCP_TABLE_OWNER_PID_ALL);
+            if buf.len() >= 4 {
+                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap()) as usize;
+                let rows = std::slice::from_raw_parts(buf.as_ptr().add(4) as *const MIB_TCP6ROW_OWNER_PID, n.min((buf.len() - 4) / std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>()));
+                for r in rows {
+                    out.push(RawConn { proto: "TCP", local: format!("{}:{}", ip6(&r.ucLocalAddr), port(r.dwLocalPort)),
+                        remote: format!("{}:{}", ip6(&r.ucRemoteAddr), port(r.dwRemotePort)), state: state(r.dwState), pid: r.dwOwningPid as i64 });
+                }
+            }
+            // UDP IPv4
+            let buf = table::<MIB_UDPROW_OWNER_PID>(GetExtendedUdpTable, AF_INET as u32, UDP_TABLE_OWNER_PID);
+            if buf.len() >= 4 {
+                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap()) as usize;
+                let rows = std::slice::from_raw_parts(buf.as_ptr().add(4) as *const MIB_UDPROW_OWNER_PID, n.min((buf.len() - 4) / std::mem::size_of::<MIB_UDPROW_OWNER_PID>()));
+                for r in rows {
+                    out.push(RawConn { proto: "UDP", local: format!("{}:{}", ip4(r.dwLocalAddr), port(r.dwLocalPort)),
+                        remote: String::new(), state: "Bound", pid: r.dwOwningPid as i64 });
+                }
+            }
+            // UDP IPv6
+            let buf = table::<MIB_UDP6ROW_OWNER_PID>(GetExtendedUdpTable, AF_INET6 as u32, UDP_TABLE_OWNER_PID);
+            if buf.len() >= 4 {
+                let n = u32::from_ne_bytes(buf[0..4].try_into().unwrap()) as usize;
+                let rows = std::slice::from_raw_parts(buf.as_ptr().add(4) as *const MIB_UDP6ROW_OWNER_PID, n.min((buf.len() - 4) / std::mem::size_of::<MIB_UDP6ROW_OWNER_PID>()));
+                for r in rows {
+                    out.push(RawConn { proto: "UDP", local: format!("{}:{}", ip6(&r.ucLocalAddr), port(r.dwLocalPort)),
+                        remote: String::new(), state: "Bound", pid: r.dwOwningPid as i64 });
+                }
+            }
+        }
+        out
+    }
+    pub fn proc_path(pid: i64) -> Option<(String, String)> {
+        if pid <= 0 { return None; }
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+            if h.is_null() { return None; }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+            CloseHandle(h);
+            if ok == 0 || len == 0 { return None; }
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            let name = path.rsplit('\\').next().unwrap_or(&path).trim_end_matches(".exe").trim_end_matches(".EXE").to_string();
+            Some((name, path))
+        }
+    }
+    pub fn adapter_totals() -> (u64, u64) {
+        unsafe {
+            let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+            if GetIfTable2(&mut table) != 0 || table.is_null() { return (0, 0); }
+            let n = (*table).NumEntries as usize;
+            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), n);
+            let (mut rx, mut tx) = (0u64, 0u64);
+            for r in rows {
+                if r.Type == 24 { continue; } // loopback
+                rx += r.InOctets;
+                tx += r.OutOctets;
+            }
+            FreeMibTable(table as *const core::ffi::c_void);
+            (rx, tx)
+        }
+    }
+    pub fn is_admin() -> bool {
+        unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+    }
+}
+
+/// Hilo de medición: instantánea nativa cada 1 s con ventana visible;
+/// en bandeja/minimizado baja a 5 s (cuotas y bloqueador siguen vivos).
 pub fn spawn_snapshot_thread(sink: impl Fn(Snapshot) + Send + 'static) {
     spawn_etw();
     std::thread::spawn(move || {
@@ -269,39 +396,60 @@ pub fn spawn_snapshot_thread(sink: impl Fn(Snapshot) + Send + 'static) {
         let (mut prx, mut ptx, mut pat) = (0u64, 0u64, None::<Instant>);
         let mut last_drain = Instant::now();
         let mut seq = 0u64;
+        #[cfg(windows)]
+        let mut procs: HashMap<i64, (String, String)> = HashMap::new();
+        #[cfg(windows)]
+        let admin = native::is_admin();
         loop {
             seq += 1;
             let started = Instant::now();
             #[cfg(windows)]
-            let snap = match powershell(SNAPSHOT_PS).ok().and_then(|r| serde_json::from_str::<Value>(r.trim()).ok()) {
-                Some(data) => {
-                    let (rx, txv) = (data["rx"].as_u64().unwrap_or(0), data["tx"].as_u64().unwrap_or(0));
-                    let (mut rb, mut tb, mut irx, mut itx) = (0, 0, 0, 0);
-                    if let Some(p) = pat {
-                        let dt = p.elapsed().as_secs_f64().max(0.2);
-                        irx = rx.saturating_sub(prx); itx = txv.saturating_sub(ptx);
-                        rb = (irx as f64 / dt) as u64; tb = (itx as f64 / dt) as u64;
+            let snap = {
+                let raw = native::conns();
+                // Ruta/nombre de cada proceso una sola vez por PID (caché);
+                // se poda cuando crece, sin recorrer todos los procesos.
+                let mut seen_pids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+                for c in &raw {
+                    if seen_pids.insert(c.pid) && !procs.contains_key(&c.pid) {
+                        if let Some(v) = native::proc_path(c.pid) { procs.insert(c.pid, v); }
                     }
-                    prx = rx; ptx = txv; pat = Some(Instant::now());
-                    let traffic = etw_drain();
-                    let dt = last_drain.elapsed().as_secs_f64().max(0.2);
-                    last_drain = Instant::now();
-                    let sum = |i: usize| traffic.values().map(|v| v[i]).sum::<u64>();
-                    let (apps, conns) = group_apps(&data, &traffic, dt);
-                    let etw_ok = ETW_OK.load(Ordering::Relaxed);
-                    let mut lan = [0u64; 2];
-                    if etw_ok { irx = sum(0); itx = sum(1); lan = [sum(2), sum(3)]; rb = (irx as f64 / dt) as u64; tb = (itx as f64 / dt) as u64; }
-                    srx += irx; stx += itx;
-                    Snapshot { apps, conns, rx_bps: rb, tx_bps: tb, lan_rx_bps: (lan[0] as f64 / dt) as u64, lan_tx_bps: (lan[1] as f64 / dt) as u64,
-                        interval_rx: irx, interval_tx: itx, interval_lan: lan, session_rx: srx, session_tx: stx,
-                        admin: data["admin"].as_bool().unwrap_or(false), demo: false, etw_ok, took_ms: started.elapsed().as_millis() as u64, seq }
                 }
-                None => demo_snapshot(seq),
+                let traffic = etw_drain();
+                for pid in traffic.keys() {
+                    let pid = *pid as i64;
+                    if !procs.contains_key(&pid) {
+                        if let Some(v) = native::proc_path(pid) { procs.insert(pid, v); }
+                    }
+                }
+                if procs.len() > 600 { procs.retain(|pid, _| seen_pids.contains(pid)); }
+                let (rx, txv) = native::adapter_totals();
+                let (mut rb, mut tb, mut irx, mut itx) = (0, 0, 0, 0);
+                if let Some(p) = pat {
+                    let dt = p.elapsed().as_secs_f64().max(0.2);
+                    irx = rx.saturating_sub(prx); itx = txv.saturating_sub(ptx);
+                    rb = (irx as f64 / dt) as u64; tb = (itx as f64 / dt) as u64;
+                }
+                prx = rx; ptx = txv; pat = Some(Instant::now());
+                let dt = last_drain.elapsed().as_secs_f64().max(0.2);
+                last_drain = Instant::now();
+                let sum = |i: usize| traffic.values().map(|v| v[i]).sum::<u64>();
+                let (apps, conns) = group_raw(&procs, raw, &traffic, dt);
+                let etw_ok = ETW_OK.load(Ordering::Relaxed);
+                let mut lan = [0u64; 2];
+                if etw_ok { irx = sum(0); itx = sum(1); lan = [sum(2), sum(3)]; rb = (irx as f64 / dt) as u64; tb = (itx as f64 / dt) as u64; }
+                srx += irx; stx += itx;
+                Snapshot { apps, conns, rx_bps: rb, tx_bps: tb, lan_rx_bps: (lan[0] as f64 / dt) as u64, lan_tx_bps: (lan[1] as f64 / dt) as u64,
+                    interval_rx: irx, interval_tx: itx, interval_lan: lan, session_rx: srx, session_tx: stx,
+                    admin, demo: false, etw_ok, took_ms: started.elapsed().as_millis() as u64, seq }
             };
             #[cfg(not(windows))]
             let snap = { let _ = (&mut srx, &mut stx, &mut prx, &mut ptx, &mut pat, &mut last_drain, started); demo_snapshot(seq) };
             sink(snap);
-            std::thread::sleep(Duration::from_millis(1500));
+            // Ritmo: 1 s visible, 5 s en bandeja/minimizado. El ciclo nativo
+            // tarda milisegundos, así que el hilo duerme casi todo el tiempo.
+            let period = if UI_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) { 1000 } else { 5000 };
+            let spent = started.elapsed().as_millis() as u64;
+            if spent < period { std::thread::sleep(Duration::from_millis(period - spent)); }
         }
     });
 }
