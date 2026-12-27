@@ -211,7 +211,7 @@ mod tray {
                 match cmd as usize { ID_LIMITER => s.limiter_on = !s.limiter_on, ID_BLOCKER => s.blocker_on = !s.blocker_on, _ => s.prio_on = !s.prio_on }
                 c.update_settings(s);
                 drop(c);
-                if let Some(ctx) = crate::CTX.get() { ctx.request_repaint(); }
+                crate::wake();
             }
             ID_EXIT => {
                 let nid = data(hwnd);
