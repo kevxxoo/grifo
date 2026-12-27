@@ -141,7 +141,7 @@ mod render {
         }
         let out = last.unwrap();
         let prims = ctx.tessellate(out.shapes, 1.0);
-        let img = raster(&prims, &texs, w as usize, h as usize, 1.0, crate::theme::t().chrome);
+        let img = raster(&prims, &texs, w as usize, h as usize, 1.0, Color32::from_rgb(23, 28, 38));
         let mut buf = image::RgbaImage::new(w as u32, h as u32);
         for (i, p) in img.iter().enumerate() { buf.put_pixel((i % w as usize) as u32, (i / w as usize) as u32, image::Rgba([p[0].min(255.0) as u8, p[1].min(255.0) as u8, p[2].min(255.0) as u8, 255])); }
         let dir = std::env::var("GRIFO_SHOTS").unwrap_or_else(|_| "/tmp".into());
@@ -193,4 +193,27 @@ fn nombres_amigables() {
     assert_ne!(a.row_key(100), a.row_key(200));
     let b = ProcInfo::simple("chrome", r"C:\Chrome\chrome.exe");
     assert_eq!(b.row_key(100), b.row_key(200));
+}
+
+
+#[test]
+fn iconos_cadena_completa() {
+    // Rutas de servicio con variables, comillas y argumentos.
+    std::env::set_var("SystemRoot", r"C:\Windows");
+    assert_eq!(parse_binary_path(r"%SystemRoot%\System32\svchost.exe -k netsvcs -p"), r"C:\Windows\System32\svchost.exe");
+    assert_eq!(parse_binary_path(r#""C:\Program Files (x86)\ExpressVPN\services\wgservice.exe" --run"#),
+        r"C:\Program Files (x86)\ExpressVPN\services\wgservice.exe");
+    assert_eq!(parse_binary_path(r"C:\Windows\System32\spoolsv.exe"), r"C:\Windows\System32\spoolsv.exe");
+    assert_eq!(parse_binary_path(r"%SystemRoot%\System32\qmgr.dll"), r"C:\Windows\System32\qmgr.dll");
+    // Recurso por tipo y binario conocido para servicios sin logo propio.
+    assert!(service_resource("spooler").unwrap().contains("imageres.dll\t-51"));
+    assert!(service_resource("dnscache").unwrap().contains("imageres.dll\t-25"));
+    assert!(service_resource("mpssvc").unwrap().contains("imageres.dll\t-78"));
+    assert!(known_service_binary("dosvc").unwrap().ends_with(r"System32\dosvc.dll"));
+    // Candidatos sin duplicados, uno por línea.
+    let joined = join_icon_candidates([r"C:\a.exe".into(), r"c:\A.EXE".into(), r"C:\b.dll".into()]);
+    assert_eq!(joined.lines().count(), 2);
+    // Avatar final: inicial digna, nunca cuadrado genérico.
+    assert_eq!(crate::initials("Cola de impresión"), "C");
+    assert_eq!(crate::initials("Óptima"), "Ó");
 }

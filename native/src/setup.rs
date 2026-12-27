@@ -33,6 +33,7 @@ struct Setup {
     frames: u32,
     shot_done: bool,
     dir: PathBuf,
+    started: Instant,
 }
 
 fn install_dir() -> PathBuf {
@@ -60,23 +61,11 @@ fn install_dir() -> PathBuf {
 }
 
 fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
-    // El logo original trae fondo blanco: se procesa a transparente
-    // (clave por saturación/luminancia + desmultiplicar desde blanco)
-    // conservando su color y la llave metálica. Sin cuadrado blanco.
-    let mut img = image::load_from_memory(LOGO_PNG).ok()?.to_rgba8();
-    for px in img.pixels_mut() {
-        let (r, g, b, a) = (px[0] as f32, px[1] as f32, px[2] as f32, px[3] as f32 / 255.0);
-        let sat = r.max(g).max(b) - r.min(g).min(b);
-        let lum = (r + g + b) / 3.0;
-        let key = ((sat - 25.0) / 60.0).clamp(0.0, 1.0).max(((170.0 - lum) / 90.0).clamp(0.0, 1.0));
-        let na = a * key;
-        let safe = na.max(0.001);
-        for (i, v) in [r, g, b].iter().enumerate() {
-            px[i] = ((v - (1.0 - na) * 255.0) / safe).clamp(0.0, 255.0) as u8;
-        }
-        px[3] = (na * 255.0) as u8;
-    }
-    let img = image::imageops::resize(&img, 256, 256, image::imageops::FilterType::Triangle);
+    // Logo original tal cual: baldosa de app con la G de agua y su llave,
+    // color y presencia reales. Antes se procesaba el fondo blanco a
+    // transparente y quedaba lavado/pálido en la PC de Kevin.
+    let img = image::load_from_memory(LOGO_PNG).ok()?.to_rgba8();
+    let img = image::imageops::resize(&img, 320, 320, image::imageops::FilterType::Lanczos3);
     let (w, h) = img.dimensions();
     Some((w, h, img.into_raw()))
 }
@@ -92,6 +81,18 @@ fn run_quiet(program: &str, args: &[&str]) {
     c.args(args);
     quiet(&mut c);
     let _ = c.output();
+}
+fn run_quiet_ok(program: &str, args: &[&str]) -> bool {
+    let mut c = std::process::Command::new(program);
+    c.args(args);
+    quiet(&mut c);
+    c.output().map(|o| o.status.success()).unwrap_or(false)
+}
+fn reg_query_has(key: &str, value: &str) -> bool {
+    let mut c = std::process::Command::new("reg");
+    c.args(["query", key, "/v", value]);
+    quiet(&mut c);
+    c.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 type Tx = std::sync::mpsc::Sender<(f32, String, Result<(), String>)>;
@@ -142,6 +143,16 @@ fn instalar(dir: PathBuf, tx: Tx) {
                 ("DisplayIcon", exe.display().to_string()), ("UninstallString", dir.join("uninstall.exe").display().to_string())] {
                 run_quiet("reg", &["add", key, "/v", name, "/t", "REG_SZ", "/d", &val, "/f"]);
             }
+            // Si ya arrancaba con Windows, pasa a tarea elevada: en bandeja
+            // como administrador sin UAC en cada inicio de sesión. Si no
+            // arrancaba, no se activa nada nuevo.
+            let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+            if reg_query_has(run_key, "Grifo") || run_quiet_ok("schtasks", &["/Query", "/TN", "Grifo"]) {
+                let tr = format!("\"{}\" --tray", exe.display());
+                if run_quiet_ok("schtasks", &["/Create", "/TN", "Grifo", "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR", &tr, "/F"]) {
+                    run_quiet("reg", &["delete", run_key, "/v", "Grifo", "/f"]);
+                }
+            }
         }
         paso(tx, 1.0, "Instalado");
         Ok(())
@@ -163,6 +174,7 @@ fn desinstalar(dir: PathBuf, tx: Tx) {
         run_quiet("powershell", &["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps]);
         run_quiet("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo", "/f"]);
         run_quiet("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Grifo", "/f"]);
+        run_quiet("schtasks", &["/Delete", "/TN", "Grifo", "/F"]);
         // Borrarse a sí mismo al salir (uninstall.exe vive en la carpeta).
         if let Ok(me) = std::env::current_exe() {
             let cmd = format!("timeout /t 2 /nobreak >nul & del /q \"{}\" & rmdir \"{}\"", me.display(), dir.display());
@@ -206,38 +218,38 @@ impl Setup {
         if (self.objetivo - self.progreso).abs() < 0.002 { self.progreso = self.objetivo; }
         if self.estado == Estado::Instalando && self.progreso >= 0.999 { self.estado = Estado::Hecho; }
         if self.estado == Estado::Desinstalando && self.progreso >= 0.999 { self.estado = Estado::Desinstalado; }
-        if self.progreso != antes || matches!(self.estado, Estado::Instalando | Estado::Desinstalando) {
+        // Entrada suave tipo Glint/Apple: fundido + subida corta.
+        let entrada = th::enter((self.started.elapsed().as_secs_f32() / 0.45).min(1.0));
+        if self.progreso != antes || entrada < 1.0 || matches!(self.estado, Estado::Instalando | Estado::Desinstalando) {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-
         if self.logo.is_none() {
             if let Some((w, h, rgba)) = decode_logo() {
                 self.logo = Some(ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR));
             }
         }
 
-        // Mismo sistema visual que el programa: marco chrome, cabecera de
-        // 48 px y hoja (sheet) con su radio, tokens y tipografía de theme.
-        // Nada de tarjeta redonda dentro de marco cuadrado ni halos enormes.
         let tk = t();
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(tk.chrome)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::TRANSPARENT)).show(ctx, |ui| {
+            ui.set_opacity(entrada);
             let full = ui.max_rect();
             let p = ui.painter().clone();
-            // Cabecera como la del programa: logo pequeño + nombre, caption a la derecha.
+            // Ventana Mac: esquinas redondas reales, cristal chrome y borde.
+            th::paint_window_background(&p, full, th::window_radius(ctx));
+            // Cabecera como la del programa: logo, nombre y puntos de ventana.
             let bar = Rect::from_min_size(full.min, vec2(full.width(), th::HEADER_H));
             let drag = ui.interact(bar, egui::Id::new("drag"), Sense::click_and_drag());
             if drag.drag_started_by(egui::PointerButton::Primary) { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
             if let Some(l) = &self.logo {
-                let lr = Rect::from_min_size(pos2(bar.left() + sp(3.0), bar.center().y - 12.0), Vec2::splat(24.0));
+                let lr = Rect::from_min_size(pos2(bar.left() + sp(3.5), bar.center().y - 12.0), Vec2::splat(24.0));
                 p.image(l.id(), lr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
-            p.text(pos2(bar.left() + sp(3.0) + 24.0 + sp(2.5), bar.center().y - 7.0), Align2::LEFT_CENTER, "Grifo", th::semi(th::SM), tk.foreground);
-            p.text(pos2(bar.left() + sp(3.0) + 24.0 + sp(2.5), bar.center().y + 8.0), Align2::LEFT_CENTER, "Control de tráfico", th::font(th::XXS), tk.muted_fg);
-            // Puntos de ventana como los del programa (amarillo minimizar, rojo cerrar).
-            let group = Rect::from_min_max(pos2(bar.right() - sp(1.5) - 34.0 * 2.0, bar.top()), pos2(bar.right(), bar.bottom()));
+            p.text(pos2(bar.left() + sp(3.5) + 24.0 + sp(2.5), bar.center().y - 7.0), Align2::LEFT_CENTER, "Grifo", th::semi(th::SM), tk.foreground);
+            p.text(pos2(bar.left() + sp(3.5) + 24.0 + sp(2.5), bar.center().y + 8.0), Align2::LEFT_CENTER, "Control de tráfico", th::font(th::XXS), tk.muted_fg);
+            let group = Rect::from_min_max(pos2(bar.right() - sp(2.0) - 34.0 * 2.0, bar.top()), pos2(bar.right(), bar.bottom()));
             let group_hover = ui.rect_contains_pointer(group);
             for (i, own) in [Color32::from_rgb(0xfe, 0xbc, 0x2e), Color32::from_rgb(0xff, 0x5f, 0x57)].iter().enumerate() {
-                let r = Rect::from_center_size(pos2(bar.right() - sp(1.5) - 17.0 - (1 - i) as f32 * 34.0, bar.center().y), vec2(34.0, 34.0));
+                let r = Rect::from_center_size(pos2(bar.right() - sp(2.0) - 17.0 - (1 - i) as f32 * 34.0, bar.center().y), vec2(34.0, 34.0));
                 let resp = ui.interact(r, egui::Id::new(("win", i)), Sense::click());
                 let c = r.center();
                 p.circle_filled(c, 6.5, *own);
@@ -255,16 +267,54 @@ impl Setup {
                     else { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
                 }
             }
-            // Hoja igual que la del programa.
-            let sheet = Rect::from_min_max(pos2(full.left(), full.top() + th::HEADER_H), full.max);
-            let rounding = egui::Rounding { nw: th::RADIUS_SHEET, ne: 0.0, sw: 0.0, se: 0.0 };
-            p.rect(sheet, rounding, tk.background, Stroke::new(1.0_f32, tk.border));
-            let cx = sheet.center().x;
-            // Logo grande con transparencia real, sin cuadrado ni círculos.
-            if let Some(l) = &self.logo {
-                let lr = Rect::from_center_size(pos2(cx, sheet.top() + 92.0), Vec2::splat(88.0));
-                p.image(l.id(), lr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+
+            // Hoja interior con profundidad: sombra, borde y brillo superior.
+            let sheet = Rect::from_min_max(pos2(full.left() + 10.0, full.top() + th::HEADER_H), pos2(full.right() - 10.0, full.bottom() - 10.0));
+            th::paint_shadows(&p, sheet, 18.0, &th::floating());
+            p.rect(sheet, 18.0, tk.background, Stroke::new(1.0_f32, tk.border));
+            // Brillo superior degradado en franjas, sin línea dura.
+            for i in 0..6 {
+                let y0 = sheet.min.y + i as f32 * 9.0;
+                let strip = Rect::from_min_max(pos2(sheet.min.x, y0), pos2(sheet.max.x, y0 + 9.0));
+                let a = (if tk.dark { 0.030 } else { 0.36 }) * (1.0 - i as f32 / 6.0);
+                p.rect_filled(strip, if i == 0 { egui::Rounding { nw: 18.0, ne: 18.0, sw: 0.0, se: 0.0 } } else { egui::Rounding::ZERO },
+                    alpha(Color32::WHITE, a));
             }
+            let cx = sheet.center().x;
+            let dy = (1.0 - entrada) * 8.0;
+            // Resplandor azul agua sutil tras el logo, recortado a la hoja.
+            let clip = p.with_clip_rect(sheet);
+            for i in 0..7 {
+                let radius = 126.0 - i as f32 * 9.0;
+                clip.circle_filled(pos2(cx, sheet.top() + 84.0 + dy), radius, alpha(tk.primary, 0.016));
+            }
+
+            // Logo grande: baldosa original con sombra, sin lavar.
+            let logo_size = 116.0 * (0.96 + 0.04 * entrada);
+            let logo_r = Rect::from_center_size(pos2(cx, sheet.top() + 84.0 + dy), Vec2::splat(logo_size));
+            th::paint_shadows(&p, logo_r, 26.0, &th::floating());
+            if let Some(l) = &self.logo {
+                p.image(l.id(), logo_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            p.rect(logo_r, 26.0, Color32::TRANSPARENT, Stroke::new(1.0_f32, alpha(Color32::WHITE, 0.20)));
+            if self.estado == Estado::Instalando || self.estado == Estado::Desinstalando {
+                // Arco girando alrededor del logo mientras trabaja.
+                let base = self.frames as f32 * 0.09;
+                let pts: Vec<egui::Pos2> = (0..=18).map(|i| {
+                    let a = base + i as f32 / 18.0 * std::f32::consts::FRAC_PI_2;
+                    pos2(cx + a.cos() * 68.0, sheet.top() + 84.0 + dy + a.sin() * 68.0)
+                }).collect();
+                p.add(egui::Shape::line(pts, Stroke::new(3.0_f32, alpha(tk.primary, 0.85))));
+            }
+            if self.estado == Estado::Hecho {
+                let badge = pos2(logo_r.right() - 8.0, logo_r.bottom() - 8.0);
+                p.circle_filled(badge, 15.0, tk.success);
+                p.circle_stroke(badge, 15.0, Stroke::new(2.0_f32, tk.background));
+                let st = Stroke::new(2.4_f32, Color32::WHITE);
+                p.line_segment([pos2(badge.x - 6.0, badge.y), pos2(badge.x - 1.5, badge.y + 4.5)], st);
+                p.line_segment([pos2(badge.x - 1.5, badge.y + 4.5), pos2(badge.x + 6.5, badge.y - 4.5)], st);
+            }
+
             let (titulo, subtitulo) = match self.estado {
                 Estado::Listo => ("Instalar Grifo", "Control de tráfico por aplicación".to_string()),
                 Estado::Instalando => ("Instalando Grifo", "Control de tráfico por aplicación".into()),
@@ -274,33 +324,84 @@ impl Setup {
                 Estado::Desinstalando => ("Desinstalando Grifo", "Un momento…".into()),
                 Estado::Desinstalado => ("Grifo desinstalado", "Gracias por probarlo".into()),
             };
-            p.text(pos2(cx, sheet.top() + 168.0), Align2::CENTER_CENTER, titulo, th::semi(th::TITLE), tk.foreground);
-            p.text(pos2(cx, sheet.top() + 194.0), Align2::CENTER_CENTER, subtitulo, th::font(th::SM), tk.muted_fg);
+            let text_center = |y: f32, text: &str, font: egui::FontId, color: Color32, max_w: f32| {
+                let g = p.layout(text.to_string(), font, color, max_w);
+                p.galley(pos2(cx - g.size().x / 2.0, y - g.size().y / 2.0), g, color);
+            };
+            text_center(sheet.top() + 164.0 + dy, titulo, th::semi(26.0), tk.foreground, sheet.width() - 48.0);
+            text_center(sheet.top() + 190.0 + dy, &subtitulo, th::font(13.5), tk.muted_fg, sheet.width() - 56.0);
 
-            // Progreso fino azul agua, como las barras del programa.
-            let bar2 = Rect::from_min_max(pos2(sheet.left() + sp(10.0), sheet.top() + 240.0), pos2(sheet.right() - sp(10.0), sheet.top() + 246.0));
-            p.rect_filled(bar2, th::PILL, tk.muted);
-            if self.progreso > 0.003 {
-                let w = (bar2.width() * self.progreso).max(6.0);
-                p.rect_filled(Rect::from_min_max(bar2.min, pos2(bar2.left() + w, bar2.bottom())), th::PILL, tk.primary);
+            // Tres garantías en píldoras, medidas y centradas.
+            if self.estado != Estado::Error {
+                let labels: [&str; 3] = if matches!(self.estado, Estado::Desinstalar | Estado::Desinstalando | Estado::Desinstalado) {
+                    ["Conserva ajustes", "Sin telemetría", "Un solo clic"]
+                } else {
+                    ["Instala encima", "Conserva ajustes", "Sin telemetría"]
+                };
+                let widths: Vec<f32> = labels.iter().map(|l| p.layout_no_wrap(l.to_string(), th::font(th::XS), tk.muted_fg).size().x + 30.0).collect();
+                let total: f32 = widths.iter().sum::<f32>() + 16.0;
+                let mut x = cx - total / 2.0;
+                for (label, w) in labels.iter().zip(widths.iter()) {
+                    let chip = Rect::from_min_size(pos2(x, sheet.top() + 208.0 + dy), vec2(*w, 26.0));
+                    p.rect(chip, th::PILL, alpha(tk.muted, 0.75), Stroke::new(1.0_f32, tk.border));
+                    p.circle_filled(pos2(chip.left() + 13.0, chip.center().y), 3.0, tk.primary);
+                    p.text(pos2(chip.left() + 21.0, chip.center().y), Align2::LEFT_CENTER, *label, th::font(th::XS), tk.muted_fg);
+                    x += w + 8.0;
+                }
             }
+
+            // Tarjeta de progreso con detalle, porcentaje y barra con brillo.
+            let card = Rect::from_min_max(pos2(sheet.left() + 32.0, sheet.top() + 248.0 + dy),
+                pos2(sheet.right() - 32.0, sheet.top() + 324.0 + dy));
+            th::paint_shadows(&p, card, 16.0, &th::raised());
+            p.rect(card, 16.0, tk.card, Stroke::new(1.0_f32, tk.border));
             let detalle = match self.estado {
                 Estado::Listo => format!("Se instalará en {}", self.dir.display()),
                 Estado::Hecho => format!("Instalado en {}", self.dir.display()),
                 Estado::Desinstalar => format!("Instalado en {}", self.dir.display()),
+                Estado::Error => "Revisa el mensaje y vuelve a intentarlo".to_string(),
                 _ => self.detalle.clone(),
             };
-            p.text(pos2(bar2.left(), bar2.bottom() + 18.0), Align2::LEFT_CENTER, detalle, th::font(th::XS), tk.muted_fg);
-            p.text(pos2(bar2.right(), bar2.bottom() + 18.0), Align2::RIGHT_CENTER, format!("{} %", (self.progreso * 100.0).round() as i32), th::semi(th::XS), tk.foreground);
+            let detalle = if detalle.chars().count() > 56 {
+                format!("{}…", detalle.chars().take(55).collect::<String>())
+            } else { detalle };
+            p.text(pos2(card.left() + 16.0, card.top() + 22.0), Align2::LEFT_CENTER, detalle, th::font(th::XS), tk.muted_fg);
+            p.text(pos2(card.right() - 16.0, card.top() + 22.0), Align2::RIGHT_CENTER,
+                format!("{} %", (self.progreso * 100.0).round() as i32), th::semi(th::XS), tk.foreground);
+            let track = Rect::from_min_max(pos2(card.left() + 16.0, card.top() + 44.0), pos2(card.right() - 16.0, card.top() + 51.0));
+            p.rect_filled(track, th::PILL, tk.muted);
+            if self.progreso > 0.003 {
+                let w = (track.width() * self.progreso).max(7.0);
+                let fill = Rect::from_min_max(track.min, pos2(track.left() + w, track.bottom()));
+                p.circle_filled(pos2(fill.right(), fill.center().y), 7.0, alpha(tk.primary, 0.30));
+                p.rect_filled(fill, th::PILL, tk.primary);
+                let shine = Rect::from_min_max(fill.min, pos2(fill.max.x, fill.min.y + 3.0));
+                p.rect_filled(shine, th::PILL, alpha(Color32::WHITE, 0.35));
+                if matches!(self.estado, Estado::Instalando | Estado::Desinstalando) {
+                    let sweep = (self.frames % 90) as f32 / 90.0;
+                    let sx = fill.left() + sweep * fill.width();
+                    let shimmer = Rect::from_min_max(pos2(sx - 18.0, fill.top()), pos2(sx + 18.0, fill.bottom()));
+                    p.with_clip_rect(fill).rect_filled(shimmer, th::PILL, alpha(Color32::WHITE, 0.22));
+                }
+            }
 
-            // Botón primario del programa (kit::button): radio, color y hover iguales.
-            let btn = Rect::from_min_max(pos2(sheet.left() + sp(10.0), sheet.top() + 300.0), pos2(sheet.right() - sp(10.0), sheet.top() + 300.0 + th::CONTROL_H + 6.0));
+            // Botón principal con sombra, brillo, hover y pressed.
+            let btn = Rect::from_min_max(pos2(card.left(), sheet.top() + 340.0 + dy),
+                pos2(card.right(), sheet.top() + 388.0 + dy));
             let activo = matches!(self.estado, Estado::Listo | Estado::Hecho | Estado::Error | Estado::Desinstalar | Estado::Desinstalado);
             let resp = ui.interact(btn, egui::Id::new("btn"), if activo { Sense::click() } else { Sense::hover() });
-            let hover = resp.hovered() && activo;
-            p.rect_filled(btn, th::RADIUS, tk.primary);
-            if hover { p.rect_filled(btn, th::RADIUS, alpha(Color32::WHITE, 0.08)); }
-            if !activo { p.rect_filled(btn, th::RADIUS, alpha(tk.background, 0.35)); }
+            let pressed = resp.is_pointer_button_down_on() && activo;
+            if activo { th::paint_shadows(&p, btn, 14.0, &th::raised()); }
+            p.rect(btn, 14.0, tk.primary, Stroke::new(1.0_f32, alpha(Color32::WHITE, 0.22)));
+            for i in 0..5 {
+                let y0 = btn.min.y + i as f32 * 5.0;
+                let strip = Rect::from_min_max(pos2(btn.min.x, y0), pos2(btn.max.x, y0 + 5.0));
+                p.rect_filled(strip, if i == 0 { egui::Rounding { nw: 14.0, ne: 14.0, sw: 0.0, se: 0.0 } } else { egui::Rounding::ZERO },
+                    alpha(Color32::WHITE, 0.11 * (1.0 - i as f32 / 5.0)));
+            }
+            if resp.hovered() && activo && !pressed { p.rect_filled(btn, 14.0, alpha(Color32::WHITE, 0.08)); }
+            if pressed { p.rect_filled(btn, 14.0, alpha(Color32::BLACK, 0.14)); }
+            if !activo { p.rect_filled(btn, 14.0, alpha(tk.background, 0.38)); }
             let etiqueta = match self.estado {
                 Estado::Listo => "Instalar Grifo",
                 Estado::Instalando => "Instalando…",
@@ -310,11 +411,13 @@ impl Setup {
                 Estado::Desinstalando => "Desinstalando…",
                 Estado::Desinstalado => "Cerrar",
             };
-            p.text(btn.center(), Align2::CENTER_CENTER, etiqueta, th::semi(th::SM), tk.primary_fg);
+            p.text(pos2(btn.center().x, btn.center().y + if pressed { 1.0 } else { 0.0 }),
+                Align2::CENTER_CENTER, etiqueta, th::semi(14.5), tk.primary_fg);
             if resp.clicked() && activo && !self.preview {
                 match self.estado {
                     Estado::Listo | Estado::Error | Estado::Desinstalar => { self.progreso = 0.0; self.objetivo = 0.0; self.arrancar(); }
                     Estado::Hecho => {
+                        // Grifo.exe lleva manifiesto: un UAC y ya mide por app.
                         let mut c = std::process::Command::new(self.dir.join("Grifo.exe")); quiet(&mut c); let _ = c.spawn();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -322,7 +425,7 @@ impl Setup {
                     _ => {}
                 }
             }
-            p.text(pos2(cx, sheet.bottom() - sp(6.0)), Align2::CENTER_CENTER,
+            p.text(pos2(cx, sheet.bottom() - 24.0), Align2::CENTER_CENTER,
                 format!("Versión {VERSION} · Gratis · Sin telemetría"), th::font(th::XS), tk.faint);
         });
 
@@ -344,13 +447,15 @@ impl Setup {
             ctx.request_repaint_after(Duration::from_millis(50));
             if self.frames > 600 { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
         }
-        let _ = Instant::now();
     }
 }
 
 impl eframe::App for Setup {
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { t().chrome.to_normalized_gamma_f32() }
-    fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) { self.pintar(ctx); }
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        th::apply_mac_corners(frame, ctx);
+        self.pintar(ctx);
+    }
 }
 
 pub fn should_run() -> bool {
@@ -381,11 +486,12 @@ pub fn run() -> eframe::Result {
         _ if desinstalar_mode => (Estado::Desinstalar, 0.0, String::new()),
         _ => (Estado::Listo, 0.0, String::new()),
     };
+    let started = if preview.is_some() { Instant::now() - Duration::from_secs(2) } else { Instant::now() };
     let app = Setup { estado, progreso, objetivo: progreso, detalle, error: String::new(), rx: None,
-        logo: None, preview: preview.is_some(), shot, frames: 0, shot_done: false, dir };
+        logo: None, preview: preview.is_some(), shot, frames: 0, shot_done: false, dir, started };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 500.0]).with_resizable(false).with_decorations(false)
+            .with_inner_size([440.0, 500.0]).with_resizable(false).with_decorations(false).with_transparent(true)
             .with_title("Grifo")
             .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
         ..Default::default()
@@ -463,7 +569,8 @@ mod render_setup {
         ] {
             let mut app = Setup { estado, progreso, objetivo: progreso, detalle, error: String::new(), rx: None,
                 logo: None, preview: true, shot: None, frames: 0, shot_done: false,
-                dir: PathBuf::from(r"C:\Users\Kevin\AppData\Local\Grifo") };
+                dir: PathBuf::from(r"C:\Users\Kevin\AppData\Local\Grifo"),
+                started: Instant::now() - Duration::from_secs(2) };
             let ctx = egui::Context::default();
             let mut texs = HashMap::new();
             let mut last = None;
@@ -475,7 +582,7 @@ mod render_setup {
             }
             let out = last.unwrap();
             let prims = ctx.tessellate(out.shapes, 1.0);
-            let img = raster(&prims, &texs, 440, 500, t().chrome);
+            let img = raster(&prims, &texs, 440, 500, Color32::from_rgb(23, 28, 38));
             let mut buf = image::RgbaImage::new(440, 500);
             for (i, px) in img.iter().enumerate() { buf.put_pixel((i % 440) as u32, (i / 440) as u32, image::Rgba([px[0].min(255.0) as u8, px[1].min(255.0) as u8, px[2].min(255.0) as u8, 255])); }
             buf.save(format!("{dir}/{name}.png")).unwrap();

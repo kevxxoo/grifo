@@ -10,9 +10,17 @@ fn main() {
     // Icono oficial embebido como recurso Windows (RT_ICON/RT_GROUP_ICON)
     // para que Grifo.exe y sus accesos directos muestren el logo, no el genérico.
     println!("cargo:rerun-if-changed=grifo.rc");
+    println!("cargo:rerun-if-changed=grifo-admin.rc");
+    println!("cargo:rerun-if-changed=grifo.manifest");
     println!("cargo:rerun-if-changed=../assets/logo-grifo.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_resource::compile("grifo.rc", embed_resource::NONE)
+        // Solo el programa pide administrador (un UAC al abrir, medición ETW
+        // y reglas sin banner). El instalador/desinstalador lleva el mismo
+        // icono pero sin manifiesto: instalar encima no pide permisos.
+        embed_resource::compile_for("grifo-admin.rc", ["grifo"], embed_resource::NONE)
+            .manifest_required()
+            .unwrap();
+        embed_resource::compile_for("grifo.rc", ["grifo-setup"], embed_resource::NONE)
             .manifest_optional()
             .unwrap();
     }

@@ -18,20 +18,46 @@ fn reg(args: &[&str]) -> Option<String> {
 }
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
+fn schtasks(args: &[&str]) -> bool {
+    let mut c = Command::new("schtasks");
+    c.args(args);
+    quiet(&mut c);
+    c.output().map(|o| o.status.success()).unwrap_or(false)
+}
+/// Tarea de inicio elevada: Grifo arranca en bandeja ya como administrador,
+/// sin UAC en cada inicio de sesión. La crea el propio usuario (cuenta
+/// administradora) con privilegios máximos; si Windows no deja, se cae a
+/// la clave Run de siempre y el manifiesto pedirá el UAC al abrir.
+pub fn set_autostart_task(exe: &std::path::Path) -> bool {
+    if !cfg!(windows) { return false; }
+    let tr = format!("\"{}\" --tray", exe.to_string_lossy());
+    schtasks(&["/Create", "/TN", "Grifo", "/SC", "ONLOGON", "/RL", "HIGHEST", "/TR", &tr, "/F"])
+}
+pub fn autostart_task_exists() -> bool {
+    cfg!(windows) && schtasks(&["/Query", "/TN", "Grifo"])
+}
 /// Activa o quita "Abrir Grifo al iniciar Windows". Devuelve si quedó como se pidió.
 pub fn set_autostart(on: bool) -> bool {
     if !cfg!(windows) { return true; }
     if on {
         let Ok(exe) = std::env::current_exe() else { return false };
+        if set_autostart_task(&exe) {
+            let _ = reg(&["delete", RUN_KEY, "/v", "Grifo", "/f"]);
+            return true;
+        }
         let val = format!("\"{}\" --tray", exe.to_string_lossy());
         reg(&["add", RUN_KEY, "/v", "Grifo", "/t", "REG_SZ", "/d", &val, "/f"]).is_some()
     } else {
-        reg(&["delete", RUN_KEY, "/v", "Grifo", "/f"]).is_some() || !autostart_enabled()
+        let task_ok = !autostart_task_exists() || schtasks(&["/Delete", "/TN", "Grifo", "/F"]);
+        let run_ok = reg(&["delete", RUN_KEY, "/v", "Grifo", "/f"]).is_some()
+            || reg(&["query", RUN_KEY, "/v", "Grifo"]).is_none();
+        task_ok && run_ok
     }
 }
 pub fn autostart_enabled() -> bool {
     if !cfg!(windows) { return false; }
-    reg(&["query", RUN_KEY, "/v", "Grifo"]).map(|s| s.contains("Grifo")).unwrap_or(false)
+    autostart_task_exists()
+        || reg(&["query", RUN_KEY, "/v", "Grifo"]).map(|s| s.contains("Grifo")).unwrap_or(false)
 }
 fn reg_dword(key: &str, val: &str) -> Option<u32> {
     let out = reg(&["query", key, "/v", val])?;
@@ -67,21 +93,32 @@ pub fn open_url(url: &str) {
     quiet(&mut c);
     let _ = c.spawn();
 }
-/// Reabre Grifo elevado (UAC) y cierra esta copia para que la nueva pueda quedarse con la instancia única.
-pub fn relaunch_as_admin() {
+/// Intenta reabrir Grifo elevado (un solo UAC). Devuelve true si la copia
+/// elevada arrancó; quien llama decide si salir o seguir sin administrador.
+/// Con el manifiesto requireAdministrator esto es solo respaldo (p. ej.
+/// binario sin manifiesto o UAC denegado por política).
+pub fn try_relaunch_as_admin() -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let tray = std::env::args().any(|a| a == "--tray");
         let w = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
-        let (verb, file, args) = (w("runas"), w(&exe.to_string_lossy()), w("--elevated"));
+        let (verb, file, args) = (w("runas"), w(&exe.to_string_lossy()),
+            w(if tray { "--elevated --tray" } else { "--elevated" }));
         let r = ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), std::ptr::null(), 1);
-        if r as isize > 32 {
-            crate::core::core().save_all();
-            std::process::exit(0);
-        } else {
-            crate::core::core().notify("Windows no dio permisos de administrador (se canceló el aviso de UAC).", true);
-        }
+        r as isize > 32
+    }
+    #[cfg(not(windows))]
+    false
+}
+/// Reabre Grifo elevado (UAC) y cierra esta copia para que la nueva pueda quedarse con la instancia única.
+pub fn relaunch_as_admin() {
+    if try_relaunch_as_admin() {
+        crate::core::core().save_all();
+        std::process::exit(0);
+    } else {
+        crate::core::core().notify("Sin administrador: la medición por app queda en pausa.", true);
     }
 }
 /// Abre la ventana de Propiedades de Windows del archivo.

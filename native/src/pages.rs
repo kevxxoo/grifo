@@ -84,7 +84,7 @@ impl Grifo {
             }
             for (i, f) in self.settings.filters.clone().iter().enumerate() {
                 let n = self.snap.apps.iter().filter(|a| self.matches_filter(a, f)).count();
-                if kit::chip(ui, &f.name, self.filter == i + 5, Some(th::ACCENTS[(i + 2) % 6].1).map(|c| Color32::from_rgb(c.0, c.1, c.2)), Some(n)).clicked() { self.filter = i + 5; }
+                if kit::chip(ui, &f.name, self.filter == i + 5, Some(th::ACCENTS[(i + 2) % th::ACCENTS.len()].1).map(|c| Color32::from_rgb(c.0, c.1, c.2)), Some(n)).clicked() { self.filter = i + 5; }
             }
             if kit::chip(ui, "+ Filtro", false, None, None).on_hover_text("Crear un filtro guardado").clicked() { self.dialog = Some(Dialog::Filter(Filter::default(), None)); }
         });
@@ -115,20 +115,31 @@ impl Grifo {
     }
 
     fn admin_banner(&mut self, ui: &mut Ui) {
+        // Con manifiesto + tarea elevada esto no sale: solo si el UAC se
+        // canceló o ETW no arrancó. Corto y con el botón siempre entero.
         if self.snap.demo || (self.snap.admin && self.snap.etw_ok) || self.snap.seq == 0 { return; }
         let tk = t();
+        let (title, body, button) = if self.snap.admin {
+            ("La medición por app no arrancó", "Reinicia Grifo para volver a intentarlo.", "Reiniciar Grifo")
+        } else {
+            ("Falta administrador para medir por app", "Un solo aviso de Windows al abrir; tus reglas ya están guardadas.", "Abrir como administrador")
+        };
         egui::Frame::none().fill(alpha(tk.warning, 0.10)).stroke(Stroke::new(1.0_f32, alpha(tk.warning, 0.35))).rounding(th::r(th::RADIUS_LG))
             .inner_margin(egui::Margin::symmetric(sp(4.0), sp(3.0))).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     icons::icon(ui, Icon::Shield, 18.0, tk.warning);
                     ui.add_space(sp(1.0));
-                    ui.vertical(|ui| {
+                    // Texto con ancho reservado: el botón nunca se corta.
+                    let text_w = (ui.available_width() - 216.0).max(220.0);
+                    ui.allocate_ui_with_layout(vec2(text_w, 38.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        kit::semi(ui, "Grifo necesita administrador para medir y aplicar reglas", th::SM, tk.foreground);
-                        kit::wrap_muted(ui, "Windows solo da los bytes por proceso (ETW) y deja crear reglas de QoS y firewall con permisos de administrador. Tus reglas están guardadas y se aplican en cuanto abras Grifo así.");
+                        kit::semi(ui, title, th::SM, tk.foreground);
+                        kit::wrap_muted(ui, body);
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if kit::button(ui, Btn::Primary, Some(Icon::Shield), "Abrir como administrador").clicked() { crate::system::relaunch_as_admin(); }
+                        if kit::button(ui, Btn::Primary, Some(Icon::Shield), button).clicked() {
+                            crate::system::relaunch_as_admin();
+                        }
                     });
                 });
             });
@@ -140,9 +151,9 @@ impl Grifo {
         let apps = self.visible_apps();
         let wide = width > 820.0;
         // Columnas de NetLimiter: velocidad, límites, bloqueo, prioridad, conexiones y totales.
-        let mut cols: Vec<(&str, f32)> = vec![("Aplicación", 0.0), ("Bajada", 100.0), ("Subida", 100.0), ("Lím. bajada", 92.0), ("Lím. subida", 92.0), ("Bloqueo", 62.0)];
+        let mut cols: Vec<(&str, f32)> = vec![("Aplicación", 0.0), ("Bajada", 92.0), ("Subida", 92.0), ("Lím. bajada", 84.0), ("Lím. subida", 84.0), ("Bloqueo", 54.0)];
         if wide { cols.push(("Prioridad", 78.0)); cols.push(("Descargado", 86.0)); cols.push(("Enviado", 80.0)); }
-        cols.push(("Conex.", 54.0));
+        cols.push(("Conex.", 48.0));
         let fixed: f32 = cols.iter().map(|c| c.1).sum();
         cols[0].1 = (width - fixed - 4.0).max(150.0);
         let widths: Vec<f32> = cols.iter().map(|c| c.1).collect();
@@ -220,9 +231,18 @@ impl Grifo {
                             let clip = ui.painter().with_clip_rect(tr);
                             clip.galley(pos2(tr.left(), tr.center().y - g.size().y / 2.0), g.clone(), main_col);
                             if !a.detail.is_empty() {
+                                // Detalle entero o con … medido: nunca cortado
+                                // a mitad de palabra («wgser…» no, «wgservice» sí).
                                 let dx = tr.left() + g.size().x + 8.0;
-                                if dx < tr.right() - 24.0 {
-                                    kit::cell_text(ui, Rect::from_min_max(pos2(dx, tr.top()), tr.max), &a.detail, tk.faint);
+                                let avail = tr.right() - dx - 4.0;
+                                if avail > 34.0 {
+                                    let mut detail = a.detail.clone();
+                                    while detail.chars().count() > 4
+                                        && ui.painter().layout_no_wrap(detail.clone(), th::font(th::XS), tk.faint).size().x > avail {
+                                        detail = format!("{}…", detail.trim_end_matches('…').chars().take(detail.trim_end_matches('…').chars().count().saturating_sub(1)).collect::<String>());
+                                    }
+                                    let dg = ui.painter().layout_no_wrap(detail, th::font(th::XS), tk.faint);
+                                    ui.painter().galley(pos2(dx, tr.center().y - dg.size().y / 2.0), dg, tk.faint);
                                 }
                             }
                             if let Some(q) = &quota { if q.triggered { ui.painter().circle_filled(pos2(r.right() - 6.0, r.center().y), 3.5, tk.warning); } }

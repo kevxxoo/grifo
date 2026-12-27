@@ -37,7 +37,7 @@ fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
     static CACHE: OnceLock<Option<(u32, u32, Vec<u8>)>> = OnceLock::new();
     CACHE.get_or_init(|| {
         let img = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.to_rgba8();
-        let img = image::imageops::resize(&img, 128, 128, image::imageops::FilterType::Triangle);
+        let img = image::imageops::resize(&img, 192, 192, image::imageops::FilterType::Lanczos3);
         let (w, h) = img.dimensions();
         Some((w, h, img.into_raw()))
     }).clone()
@@ -178,17 +178,14 @@ impl Grifo {
     pub fn today_bytes(&self, path: &str) -> u64 { self.today.apps.get(path).map(|a| a.rx + a.tx).unwrap_or(0) }
 }
 
-/// Logo real del programa, cacheado una vez por ruta. Cadena de métodos:
-/// PrivateExtractIcons (varios tamaños e índices), ExtractIconEx y el shell.
-/// Antes un solo intento fallaba en servicios y apps de tienda y salía el
-/// cuadrado genérico (wgservice, Telegram, expressvpn-service…).
+/// Logo real del programa, cacheado una vez por cadena de candidatos.
+/// Cadena completa: .exe/.dll del proceso o servicio (varios índices),
+/// ServiceDll y recurso de sistema que trae el backend, binarios de la
+/// carpeta del producto y, si nada da un logo digno, avatar con inicial.
+/// El cuadrado genérico de Windows se detecta y se rechaza siempre.
 #[cfg(windows)]
-fn extract_icon_rgba(path: &str) -> Option<(usize, usize, Vec<u8>)> {
-    use windows_sys::Win32::UI::Shell::{ExtractIconExW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
-    if path.is_empty() { return None; }
-    // Un icono válido tiene píxeles visibles y no es un solo color plano.
-    let valid = |o: &Option<(usize, usize, Vec<u8>)>| match o {
+fn icon_pixels_valid(o: &Option<(usize, usize, Vec<u8>)>) -> bool {
+    match o {
         Some((w, h, px)) if *w >= 16 && *h >= 16 => {
             let mut seen = std::collections::HashSet::new();
             let mut visible = 0usize;
@@ -198,44 +195,172 @@ fn extract_icon_rgba(path: &str) -> Option<(usize, usize, Vec<u8>)> {
             visible > 40 && seen.len() > 2
         }
         _ => false,
-    };
+    }
+}
+#[cfg(windows)]
+fn raw_private_icon(path: &str, index: i32, size: i32) -> Option<(usize, usize, Vec<u8>)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
     unsafe {
         let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
-        // 1) Icono propio del .exe/.dll, 48 y 32 px, primeros índices.
-        for size in [48, 32] {
-            for index in 0..4i32 {
-                let mut h: HICON = std::ptr::null_mut();
-                let mut id = 0u32;
-                let n = PrivateExtractIconsW(wide.as_ptr(), index, size, size, &mut h, &mut id, 1, 0);
-                if n == 0 || n == u32::MAX || h.is_null() { continue; }
-                let out = hicon_rgba(h);
-                DestroyIcon(h);
-                if valid(&out) { return out; }
+        let mut h: HICON = std::ptr::null_mut();
+        let mut id = 0u32;
+        let n = PrivateExtractIconsW(wide.as_ptr(), index, size, size, &mut h, &mut id, 1, 0);
+        if n == 0 || n == u32::MAX || h.is_null() { return None; }
+        let out = hicon_rgba(h);
+        DestroyIcon(h);
+        out
+    }
+}
+#[cfg(windows)]
+fn icon_thumb(img: &(usize, usize, Vec<u8>)) -> Vec<u8> {
+    // Miniatura 32×32 para comparar contra el genérico sin importar tamaño.
+    let (w, h, px) = img;
+    let mut out = vec![0u8; 32 * 32 * 4];
+    for y in 0..32 {
+        for x in 0..32 {
+            let sx = (x * w / 32).min(w - 1);
+            let sy = (y * h / 32).min(h - 1);
+            out[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4]
+                .copy_from_slice(&px[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4]);
+        }
+    }
+    out
+}
+#[cfg(windows)]
+fn is_generic_icon(img: &(usize, usize, Vec<u8>)) -> bool {
+    // Huellas del genérico de Windows (documento y ventana de aplicación
+    // de shell32): si el candidato es eso, se sigue probando la cadena.
+    static GENERIC: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+    let generic = GENERIC.get_or_init(|| {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let shell = format!(r"{root}\System32\shell32.dll");
+        [0, 1, 2].iter()
+            .filter_map(|i| raw_private_icon(&shell, *i, 48))
+            .map(|img| icon_thumb(&img))
+            .collect()
+    });
+    if generic.is_empty() { return false; }
+    let thumb = icon_thumb(img);
+    generic.iter().any(|g| {
+        let diff: u64 = thumb.iter().zip(g.iter()).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+        diff / thumb.len() as u64 <= 10
+    })
+}
+#[cfg(windows)]
+fn try_icon_candidate(path: &str, index: Option<i32>) -> Option<(usize, usize, Vec<u8>)> {
+    use windows_sys::Win32::UI::Shell::{ExtractIconExW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
+    if path.is_empty() || !std::path::Path::new(path).is_file() { return None; }
+    let indices: Vec<i32> = match index { Some(i) => vec![i], None => (0..6).collect() };
+    for size in [48, 32] {
+        for i in &indices {
+            let out = raw_private_icon(path, *i, size);
+            if icon_pixels_valid(&out) {
+                let out = out.unwrap();
+                if !is_generic_icon(&out) { return Some(out); }
             }
         }
-        // 2) ExtractIconEx (grande y pequeño).
+    }
+    unsafe {
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        // ExtractIconEx con el índice pedido (o el primero).
         for large in [true, false] {
             let (mut big, mut small): (HICON, HICON) = (std::ptr::null_mut(), std::ptr::null_mut());
-            let n = ExtractIconExW(wide.as_ptr(), 0, &mut big, &mut small, 1);
+            let n = ExtractIconExW(wide.as_ptr(), index.unwrap_or(0), &mut big, &mut small, 1);
             let h = if large { big } else { small };
             let other = if large { small } else { big };
             if !other.is_null() { DestroyIcon(other); }
             if n == 0 || n == u32::MAX || h.is_null() { continue; }
             let out = hicon_rgba(h);
             DestroyIcon(h);
-            if valid(&out) { return out; }
+            if icon_pixels_valid(&out) {
+                let out = out.unwrap();
+                if !is_generic_icon(&out) { return Some(out); }
+            }
         }
-        // 3) El icono que muestra el Explorador para ese archivo.
-        for flags in [SHGFI_ICON | SHGFI_LARGEICON, SHGFI_ICON | SHGFI_SMALLICON] {
-            let mut sfi: SHFILEINFOW = std::mem::zeroed();
-            let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, flags);
-            if r == 0 || sfi.hIcon.is_null() { continue; }
-            let out = hicon_rgba(sfi.hIcon);
-            DestroyIcon(sfi.hIcon);
-            if valid(&out) { return out; }
+        // El icono del Explorador, solo sin índice concreto y para .exe/.ico:
+        // en DLL suele devolver el genérico, que ya se rechaza arriba.
+        let low = path.to_lowercase();
+        if index.is_none() && (low.ends_with(".exe") || low.ends_with(".ico")) {
+            for flags in [SHGFI_ICON | SHGFI_LARGEICON, SHGFI_ICON | SHGFI_SMALLICON] {
+                let mut sfi: SHFILEINFOW = std::mem::zeroed();
+                let r = SHGetFileInfoW(wide.as_ptr(), 0, &mut sfi, std::mem::size_of::<SHFILEINFOW>() as u32, flags);
+                if r == 0 || sfi.hIcon.is_null() { continue; }
+                let out = hicon_rgba(sfi.hIcon);
+                DestroyIcon(sfi.hIcon);
+                if icon_pixels_valid(&out) {
+                    let out = out.unwrap();
+                    if !is_generic_icon(&out) { return Some(out); }
+                }
+            }
         }
         None
     }
+}
+#[cfg(windows)]
+fn folder_icon_candidates(path: &str) -> Vec<String> {
+    // Binarios de la carpeta del producto (compañeros con el logo de la
+    // compañía), cacheados por carpeta. System32 no se barre: es enorme
+    // y daría iconos de otra cosa.
+    static CACHE: std::sync::Mutex<Option<HashMap<String, Vec<String>>>> = std::sync::Mutex::new(None);
+    let Some(parent) = std::path::Path::new(path).parent() else { return Vec::new() };
+    let parent_s = parent.to_string_lossy().to_string();
+    let low = parent_s.to_lowercase();
+    if low.ends_with(r"\system32") || low.ends_with(r"\syswow64") || low.ends_with(r"\windows")
+        || low.contains(r"\windows\systemapps") || low.contains(r"\windowsapps\") {
+        return Vec::new();
+    }
+    if let Ok(mut g) = CACHE.lock() {
+        let cache = g.get_or_insert_with(HashMap::new);
+        if let Some(v) = cache.get(&parent_s) { return v.clone(); }
+        let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let mut scored: Vec<(i32, String)> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.take(256).flatten() {
+                let p = entry.path();
+                let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !(name.ends_with(".exe") || name.ends_with(".dll") || name.ends_with(".ico")
+                    || name.ends_with(".cpl") || name.ends_with(".ocx")) { continue; }
+                let cand_stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
+                let mut score = 0i32;
+                if cand_stem == stem { score += 100; }
+                if cand_stem.contains(&stem) || stem.contains(cand_stem) { score += 40; }
+                if name.ends_with(".ico") { score += 25; }
+                if name.contains("icon") || name.contains("logo") || name.contains("brand") { score += 20; }
+                if name.ends_with(".exe") { score += 10; }
+                scored.push((score, p.to_string_lossy().to_string()));
+            }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let out: Vec<String> = scored.into_iter().take(14).map(|(_, p)| p).collect();
+        cache.insert(parent_s, out.clone());
+        return out;
+    }
+    Vec::new()
+}
+#[cfg(windows)]
+fn extract_icon_rgba(candidates: &str) -> Option<(usize, usize, Vec<u8>)> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    for line in candidates.lines() {
+        let line = line.trim();
+        if line.is_empty() || seen.iter().any(|x| x.eq_ignore_ascii_case(line)) { continue; }
+        seen.push(line.to_string());
+        let (path, index) = match line.split_once('\t') {
+            Some((p, i)) => (p.trim(), i.trim().parse::<i32>().ok()),
+            None => (line, None),
+        };
+        paths.push(path.to_string());
+        if let Some(img) = try_icon_candidate(path, index) { return Some(img); }
+    }
+    // Carpeta del producto: compañeros con el logo de la compañía.
+    for path in paths.iter().take(4) {
+        for cand in folder_icon_candidates(path) {
+            if cand.eq_ignore_ascii_case(path) { continue; }
+            if let Some(img) = try_icon_candidate(&cand, None) { return Some(img); }
+        }
+    }
+    None
 }
 #[cfg(windows)]
 unsafe fn hicon_rgba(h: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> Option<(usize, usize, Vec<u8>)> {
@@ -275,33 +400,36 @@ unsafe fn hicon_rgba(h: windows_sys::Win32::UI::WindowsAndMessaging::HICON) -> O
 fn extract_icon_rgba(_path: &str) -> Option<(usize, usize, Vec<u8>)> { None }
 
 pub fn color_for(n: &str) -> Color32 {
-    const C: [(u8, u8, u8); 8] = [(14, 165, 233), (139, 92, 246), (6, 182, 212), (245, 158, 11), (16, 185, 129), (96, 165, 250), (251, 146, 60), (232, 121, 249)];
+    // Paleta sobria de avatar: color propio y estable por aplicación.
+    const C: [(u8, u8, u8); 8] = [(14, 116, 144), (109, 40, 217), (13, 148, 136), (180, 83, 9),
+        (21, 128, 61), (37, 99, 235), (190, 24, 93), (71, 85, 105)];
     let c = C[n.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % 8];
     Color32::from_rgb(c.0, c.1, c.2)
+}
+pub fn initials(n: &str) -> String {
+    n.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "•".into())
 }
 pub fn paint_icon(ui: &egui::Ui, rect: Rect, name: &str, tex: Option<&egui::TextureHandle>) {
     if let Some(tex) = tex {
         ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     } else {
-        generic_app_icon(ui.painter(), rect, name);
+        avatar_app_icon(ui.painter(), rect, name);
     }
 }
-/// Icono genérico cuando el .exe no da el suyo: ventana de aplicación (o engranaje para procesos del sistema),
-/// dibujado con vectores como los iconos de Windows, nunca una letra.
-pub fn generic_app_icon(p: &egui::Painter, rect: Rect, name: &str) {
-    let tk = t();
-    let low = name.to_lowercase();
-    let sys = matches!(low.as_str(), "sistema" | "system" | "svchost" | "idle" | "services" | "lsass" | "wininit" | "csrss") || low.contains("windows") || low.contains("servicio");
-    let base = if sys { Color32::from_rgb(100, 116, 139) } else { Color32::from_rgb(59, 130, 246) };
-    let r = rect.shrink(rect.width() * 0.04);
-    p.rect_filled(r, r.width() * 0.22, th::mix(base, Color32::BLACK, 0.15));
-    p.rect_filled(Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + r.height() * 0.5)), egui::Rounding { nw: r.width() * 0.22, ne: r.width() * 0.22, sw: 0.0, se: 0.0 }, alpha(Color32::WHITE, 0.10));
-    let inner = Rect::from_center_size(r.center(), r.size() * 0.62);
-    icons::paint(p, inner, if sys { Icon::Gear } else { Icon::AppWindow }, Color32::WHITE);
-    let _ = tk;
+/// Último respaldo digno cuando ningún binario da logo: avatar redondeado
+/// estilo Glint con inicial y color propio. Nunca el cuadrado genérico
+/// azul de Windows que Kevin rechazó.
+pub fn avatar_app_icon(p: &egui::Painter, rect: Rect, name: &str) {
+    let base = color_for(name);
+    let r = rect.shrink(rect.width() * 0.03);
+    let radius = r.width() * 0.28;
+    th::paint_shadows(p, r, radius, &th::raised());
+    p.rect(r, radius, base, Stroke::new(1.0_f32, alpha(Color32::WHITE, 0.18)));
+    // Brillo superior de cristal.
+    let top = Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + r.height() * 0.52));
+    p.rect_filled(top, egui::Rounding { nw: radius, ne: radius, sw: 0.0, se: 0.0 }, alpha(Color32::WHITE, 0.14));
+    p.text(r.center(), Align2::CENTER_CENTER, initials(name), th::semi((r.width() * 0.46).max(9.0)), Color32::WHITE);
 }
-#[allow(dead_code)]
-pub fn initials(n: &str) -> String { n.chars().filter(|c| c.is_alphanumeric()).take(1).collect::<String>().to_uppercase() }
 
 impl Grifo {
     pub fn app_texture(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
@@ -315,7 +443,7 @@ impl Grifo {
         if let Some(tex) = self.app_texture(ui.ctx(), path) {
             ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         } else {
-            generic_app_icon(ui.painter(), rect, name);
+            avatar_app_icon(ui.painter(), rect, name);
         }
     }
     pub fn textures(&mut self, ctx: &egui::Context, paths: impl Iterator<Item = String>) -> HashMap<String, Option<egui::TextureHandle>> {
@@ -377,12 +505,15 @@ impl Grifo {
         if !self.notices.is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
         else if self.started.elapsed() < Duration::from_secs(3) { ctx.request_repaint_after(Duration::from_millis(400)); }
 
+        // Fondo exterior con esquinas Mac; los paneles pintan transparente
+        // para no taparlas con un cuadrado.
+        th::paint_window_background(&ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), th::window_radius(ctx));
         self.rail(ctx);
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(t().chrome)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::TRANSPARENT)).show(ctx, |ui| {
             self.header(ui);
             let sheet = Rect::from_min_max(pos2(ui.max_rect().left(), ui.max_rect().top() + th::HEADER_H), ui.max_rect().max);
             let tk = t();
-            let rounding = egui::Rounding { nw: th::RADIUS_SHEET, ne: 0.0, sw: 0.0, se: 0.0 };
+            let rounding = egui::Rounding { nw: th::RADIUS_SHEET, ne: 0.0, sw: 0.0, se: th::window_radius(ctx) };
             ui.painter().rect(sheet, rounding, tk.background, Stroke::new(1.0_f32, tk.border));
             let inner = sheet.shrink2(vec2(sp(6.0), sp(4.0)));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -417,7 +548,7 @@ impl Grifo {
     fn rail(&mut self, ctx: &egui::Context) {
         let tk = t();
         egui::SidePanel::left("rail").exact_width(th::SIDEBAR_W).resizable(false).show_separator_line(false)
-            .frame(egui::Frame::none().fill(tk.chrome).inner_margin(egui::Margin { left: sp(2.5), right: sp(2.5), top: sp(3.0), bottom: sp(3.0) }))
+            .frame(egui::Frame::none().fill(Color32::TRANSPARENT).inner_margin(egui::Margin { left: sp(2.5), right: sp(2.5), top: sp(3.0), bottom: sp(3.0) }))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 // Logo y nombre; la franja también arrastra la ventana
@@ -698,7 +829,7 @@ impl Grifo {
         if k < 1.0 { ctx.request_repaint(); }
         egui::Area::new(egui::Id::new("palette-veil")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let resp = ui.allocate_rect(screen, Sense::click());
-            ui.painter().rect_filled(screen, 0.0, alpha(Color32::BLACK, (if tk.dark { 0.45 } else { 0.22 }) * k));
+            ui.painter().rect_filled(screen.shrink(0.5), th::window_radius(ctx), alpha(Color32::BLACK, (if tk.dark { 0.45 } else { 0.22 }) * k));
             if resp.clicked() { close = true; }
         });
         let w = th::PALETTE_W.min(screen.width() - 80.0);
@@ -793,14 +924,25 @@ pub fn fuzzy(q: &str, text: &str) -> Option<(i32, Vec<usize>)> {
 fn fold(c: char) -> char { match c { 'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' | 'ü' => 'u', 'ñ' => 'n', c => c } }
 
 impl eframe::App for Grifo {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) { self.frame(ctx); }
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        th::apply_mac_corners(frame, ctx);
+        self.frame(ctx);
+    }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { core().save_all(); }
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { t().chrome.to_normalized_gamma_f32() }
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
 }
 
 fn main() -> eframe::Result {
     // El mismo .exe renombrado a setup/uninstall actúa como instalador.
     if setup::should_run() { return setup::run(); }
+    // Administrador sin pedirlo cada vez: el manifiesto ya eleva al abrir
+    // (un UAC). Esto es solo respaldo si el binario no lo llevara: un
+    // intento, y si se cancela se sigue con banner corto, sin bucle.
+    if cfg!(windows) && !backend::is_admin()
+        && !std::env::args().any(|a| a == "--elevated" || a == "--no-admin")
+        && system::try_relaunch_as_admin() {
+        return Ok(());
+    }
     let tray_start = std::env::args().any(|a| a == "--tray");
     if !system::single_instance() { return Ok(()); }
     let settings = core().settings.clone();
@@ -810,7 +952,7 @@ fn main() -> eframe::Result {
     let hidden = tray_start && settings.start_hidden && cfg!(windows);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]).with_min_inner_size([1020.0, 640.0])
-            .with_decorations(false).with_resizable(true).with_title("Grifo").with_visible(!hidden)
+            .with_decorations(false).with_transparent(true).with_resizable(true).with_title("Grifo").with_visible(!hidden)
             .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
         ..Default::default()
     };

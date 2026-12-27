@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.4";
+pub const VERSION: &str = "1.3.5";
 pub const UPDATE_REPO: &str = "kevxxoo/grifo";
 
 #[derive(Clone, Default, Debug)]
@@ -19,7 +19,7 @@ pub struct AppRow {
     pub key: String,    // identidad de fila (ruta; ruta#pid en svchost, que son muchos procesos)
     pub tech: String,   // nombre técnico del proceso (svchost, wgservice…)
     pub detail: String, // subtítulo: servicio(s) de Windows o nombre técnico
-    pub icon_path: String, // .exe/.dll del que sale el logo real
+    pub icon_path: String, // candidatos de logo, uno por línea (ruta o ruta\tíndice)
     pub dl: u64, pub ul: u64,                // B/s
     pub rx_bytes: u64, pub tx_bytes: u64,    // bytes del intervalo
     pub lan_rx: u64, pub lan_tx: u64,        // bytes del intervalo dentro de la red local
@@ -330,6 +330,149 @@ pub fn product_name(tech: &str, path: &str, product: &str, description: &str) ->
     }
 }
 
+/// Une candidatos de icono sin duplicados. Formato por línea:
+/// `ruta` o `ruta\tíndice` (índice negativo = ID de recurso Windows).
+pub fn join_icon_candidates(candidates: impl IntoIterator<Item = String>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for c in candidates {
+        let c = c.trim().to_string();
+        if !c.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&c)) { out.push(c); }
+    }
+    out.join("\n")
+}
+
+/// Expande `%SystemRoot%`, `%ProgramFiles%`, etc. en rutas de servicios.
+/// Lo desconocido se deja tal cual para no inventar una ruta falsa.
+pub fn expand_env_vars(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) if end > 0 => {
+                let name = &after[..end];
+                match std::env::var(name).or_else(|_| std::env::var(name.to_uppercase())) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => { out.push('%'); out.push_str(name); out.push('%'); }
+                }
+                rest = &after[end + 1..];
+            }
+            _ => { out.push('%'); rest = after; }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Saca la ruta del binario de una línea de servicio:
+/// `"C:\Program Files\App\svc.exe" -k x`, `%SystemRoot%\System32\svchost.exe -k netsvcs`,
+/// `C:\Windows\System32\spoolsv.exe`, DLL con argumentos, etc.
+pub fn parse_binary_path(raw: &str) -> String {
+    let raw = expand_env_vars(raw.trim());
+    let raw = raw.trim();
+    if raw.is_empty() { return String::new(); }
+    if let Some(rest) = raw.strip_prefix('"') {
+        if let Some(end) = rest.find('"') { return rest[..end].trim().to_string(); }
+    }
+    let low = raw.to_lowercase();
+    for ext in [".exe", ".dll", ".ocx", ".cpl", ".ico"] {
+        let mut from = 0usize;
+        while let Some(pos) = low[from..].find(ext) {
+            let end = from + pos + ext.len();
+            let next = raw[end..].chars().next();
+            if next.map(|c| c.is_whitespace() || c == '"' || c == ',').unwrap_or(true) {
+                return raw[..end].trim().trim_matches('"').to_string();
+            }
+            from = end;
+        }
+    }
+    // Sin extensión conocida: si parece ruta absoluta y no lleva argumentos
+    // claros, se conserva; si no, mejor vacío que un candidato roto.
+    if (raw.len() > 3 && raw.as_bytes().get(1) == Some(&b':')) || raw.starts_with("\\\\") {
+        return raw.split_whitespace().next().unwrap_or("").trim_matches('"').to_string();
+    }
+    String::new()
+}
+
+fn system32(file: &str) -> String {
+    let root = std::env::var("SystemRoot").or_else(|_| std::env::var("WINDIR")).unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{root}\System32\{file}")
+}
+
+/// Recurso de sistema por tipo de servicio, para cuando ni el binario ni
+/// la ServiceDll traen logo propio. Índices negativos = ID de recurso.
+pub fn service_resource(service: &str) -> Option<String> {
+    let (file, index) = match service.to_lowercase().as_str() {
+        "spooler" => ("imageres.dll", -51), // impresora
+        "dnscache" | "dhcp" | "nlasvc" | "netprofm" | "wlansvc" | "wlanext" | "iphlpsvc"
+        | "lanmanserver" | "lanmanworkstation" | "webclient" | "winhttpautoproxysvc" => ("imageres.dll", -25), // red
+        "sense" | "windefend" | "mpssvc" | "bfe" | "wscsvc" | "cryptsvc" | "samss"
+        | "appidsvc" | "seclogon" => ("imageres.dll", -78), // escudo
+        "wsearch" => ("shell32.dll", 22), // buscar
+        "eventlog" | "wersvc" | "wer" | "diagtrack" => ("shell32.dll", -235), // documentos/registro
+        "schedule" => ("shell32.dll", 27), // tareas programadas
+        "themes" | "power" | "audiosrv" | "profsvc" | "gpsvc" | "usermanager" => ("imageres.dll", -149), // sistema
+        "wuauserv" | "bits" | "dosvc" | "usosvc" | "waasmedicsvc" | "trustedinstaller" => ("imageres.dll", -78),
+        "w32time" => ("timedate.cpl", 0),
+        "stisvc" | "wiaserv" => ("imageres.dll", -51),
+        _ => return None,
+    };
+    Some(format!("{}\t{index}", system32(file)))
+}
+
+/// Binario/DLL conocido de servicios que a veces no exponen ServiceDll
+/// legible. Solo respaldo: manda lo que diga el registro.
+pub fn known_service_binary(service: &str) -> Option<String> {
+    let file = match service.to_lowercase().as_str() {
+        "wuauserv" => "wuaueng.dll",
+        "bits" => "qmgr.dll",
+        "dosvc" => "dosvc.dll",
+        "usosvc" => "usosvc.dll",
+        "waasmedicsvc" => "WaaSMedicSvc.dll",
+        "dnscache" => "dnsrslvr.dll",
+        "dhcp" => "dhcpcore.dll",
+        "nlasvc" => "nlasvc.dll",
+        "netprofm" => "netprofm.dll",
+        "wlansvc" | "wlanext" => "wlansvc.dll",
+        "spooler" => "spoolsv.exe",
+        "schedule" => "schedsvc.dll",
+        "eventlog" => "wevtsvc.dll",
+        "mpssvc" => "mpssvc.dll",
+        "bfe" => "BFE.dll",
+        "wscsvc" => "wscsvc.dll",
+        "cryptsvc" => "cryptsvc.dll",
+        "lanmanserver" => "srvsvc.dll",
+        "lanmanworkstation" => "wkssvc.dll",
+        "wsearch" => "SearchIndexer.exe",
+        "sysmain" => "sysmain.dll",
+        "trustedinstaller" => "TrustedInstaller.exe",
+        "wersvc" | "wer" => "WerSvc.dll",
+        "iphlpsvc" => "iphlpsvc.dll",
+        "themes" => "themeservice.dll",
+        "audiosrv" => "AudioSrv.dll",
+        "power" => "umpo.dll",
+        "rpcss" => "rpcss.dll",
+        "profsvc" => "profsvc.dll",
+        "gpsvc" => "gpsvc.dll",
+        "winmgmt" | "wmi" => r"wbem\wmisvc.dll",
+        "diagtrack" => "diagtrack.dll",
+        "mapsbroker" => "MapsBroker.dll",
+        "clipsvc" | "clip" => "ClipSVC.dll",
+        "appinfo" => "appinfo.dll",
+        "sens" => "sens.dll",
+        "shellhwdetection" => "shsvcs.dll",
+        "stisvc" | "wiaserv" => "wiaservc.dll",
+        "cdpsvc" => "cdpsvc.dll",
+        "tokenbroker" => "TokenBroker.dll",
+        "webclient" => "webclnt.dll",
+        "w32time" => "w32time.dll",
+        "winhttpautoproxysvc" => "WinHttpAutoProxySvc.dll",
+        _ => return None,
+    };
+    Some(system32(file))
+}
+
 pub struct RawConn { pub proto: &'static str, pub local: String, pub remote: String, pub state: &'static str, pub pid: i64 }
 
 pub fn group_raw(procs: &HashMap<i64, ProcInfo>, raw: Vec<RawConn>, traffic: &HashMap<u32, [u64; 4]>, dt: f64) -> (Vec<AppRow>, Vec<Conn>) {
@@ -426,7 +569,13 @@ pub fn demo_snapshot(seq: u64) -> Snapshot {
         ("ExpressVPN (WireGuard)", "C:\\Program Files (x86)\\ExpressVPN\\services\\wgservice.exe", 354700, 8400, 1),
         ("Seguridad de Windows (Defender)", "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe", 8192, 4096, 4),
         ("OneDrive", "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe", 0, 524288, 7),
-        ("obs64", "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe", 0, 2097152, 3)];
+        ("obs64", "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe", 0, 2097152, 3),
+        ("MuMu Player", "C:\\Program Files\\MuMuPlayer\\MuMuPlayer.exe", 81920, 16384, 5),
+        ("Cola de impresión", "C:\\Windows\\System32\\spoolsv.exe", 4096, 2048, 3),
+        ("Optimización de entrega", "C:\\Windows\\System32\\svchost.exe", 12288, 4096, 5),
+        ("Programador de tareas", "C:\\Windows\\System32\\svchost.exe", 2048, 1024, 2),
+        ("Cliente DNS", "C:\\Windows\\System32\\svchost.exe", 6144, 3072, 8),
+        ("Firewall de Windows", "C:\\Windows\\System32\\svchost.exe", 3072, 1536, 4)];
     let mut apps: Vec<AppRow> = base.iter().enumerate().map(|(i, (n, p, dl, ul, c))| {
         let w = 0.8 + (((seq + i as u64 * 7) % 10) as f64) * 0.05;
         let (d, u) = ((*dl as f64 * w) as u64, (*ul as f64 * w) as u64);
@@ -435,8 +584,33 @@ pub fn demo_snapshot(seq: u64) -> Snapshot {
         AppRow { name: n.to_string(), path: p.to_string(), pid: 1000 + i as i64,
             key: if tech == "svchost" { format!("{p}#{}", 1000 + i) } else { p.to_string() },
             tech: tech.to_string(),
-            detail: match tech { "svchost" => "svchost · wuauserv, BITS".into(), "wgservice" => "wgservice".into(), "MsMpEng" => "MsMpEng".into(), _ => String::new() },
-            icon_path: p.to_string(), dl: d, ul: u, rx_bytes: d * 3 / 2, tx_bytes: u * 3 / 2,
+            detail: match *n {
+                "Windows Update" => "svchost · wuauserv, BITS".into(),
+                "Optimización de entrega" => "svchost · DoSvc".into(),
+                "Programador de tareas" => "svchost · Schedule".into(),
+                "Cliente DNS" => "svchost · Dnscache".into(),
+                "Firewall de Windows" => "svchost · mpssvc".into(),
+                "Cola de impresión" => "spoolsv".into(),
+                _ => match tech { "wgservice" => "wgservice".into(), "MsMpEng" => "MsMpEng".into(), _ => String::new() },
+            },
+            icon_path: {
+                let svc = match *n {
+                    "Windows Update" => Some("wuauserv"),
+                    "Optimización de entrega" => Some("dosvc"),
+                    "Programador de tareas" => Some("schedule"),
+                    "Cliente DNS" => Some("dnscache"),
+                    "Firewall de Windows" => Some("mpssvc"),
+                    "Cola de impresión" => Some("spooler"),
+                    _ => None,
+                };
+                match svc {
+                    Some(svc) => join_icon_candidates(
+                        known_service_binary(svc).into_iter()
+                            .chain(service_resource(svc))
+                            .chain([p.to_string()])),
+                    None => p.to_string(),
+                }
+            }, dl: d, ul: u, rx_bytes: d * 3 / 2, tx_bytes: u * 3 / 2,
             lan_rx: (d as f64 * 1.5 * lan) as u64, lan_tx: (u as f64 * 1.5 * lan) as u64, conns: *c, established: c.saturating_sub(2),
             remotes: vec!["142.250.72.14:443".into(), "192.168.1.20:8009".into()], ..Default::default() }
     }).collect();
@@ -617,13 +791,46 @@ mod native {
             }
             CloseServiceHandle(svc);
             CloseServiceHandle(scm);
-            // «C:\Windows\system32\svchost.exe -k netsvcs -p» → solo la ruta.
-            let out = out.trim().trim_start_matches('"').to_string();
-            match out.to_lowercase().find(".exe") {
-                Some(i) => out[..i + 4].to_string(),
-                None => String::new(),
-            }
+            // «%SystemRoot%\System32\svchost.exe -k netsvcs -p» → solo la ruta,
+            // con variables expandidas y comillas/argumentos fuera.
+            parse_binary_path(&out)
         }
+    }
+    /// Valor de texto del registro (HKLM), sin lanzar reg.exe.
+    fn registry_string(subkey: &str, value: &str) -> String {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+        unsafe {
+            let (key, val) = (wide(subkey), wide(value));
+            let mut buf = vec![0u16; 2048];
+            let mut bytes = (buf.len() * 2) as u32;
+            let rc = RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), val.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, std::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut core::ffi::c_void, &mut bytes);
+            if rc != 0 { return String::new(); }
+            let n = (bytes as usize / 2).min(buf.len());
+            let s = String::from_utf16_lossy(&buf[..n]);
+            expand_env_vars(s.trim_end_matches('\0').trim())
+        }
+    }
+    /// Candidatos de icono de un servicio, en orden: ServiceDll del registro
+    /// (Parameters y raíz), ImagePath si no es svchost, binario conocido y
+    /// recurso de sistema por tipo. Esto es lo que faltaba: antes solo se
+    /// miraba el primer servicio y su .exe, y casi todo caía al genérico.
+    fn service_icon_candidates(service: &str) -> Vec<String> {
+        let base = format!(r"SYSTEM\CurrentControlSet\Services\{service}");
+        let mut out = Vec::new();
+        for raw in [
+            registry_string(&format!(r"{base}\Parameters"), "ServiceDll"),
+            registry_string(&base, "ServiceDll"),
+            registry_string(&base, "ImagePath"),
+            service_binary(service),
+        ] {
+            let p = parse_binary_path(&raw);
+            if !p.is_empty() && !p.to_lowercase().ends_with("svchost.exe") { out.push(p); }
+        }
+        if let Some(p) = known_service_binary(service) { out.push(p); }
+        if let Some(p) = service_resource(service) { out.push(p); }
+        out
     }
     pub fn proc_info(pid: i64, services: &HashMap<i64, Vec<(String, String)>>) -> Option<ProcInfo> {
         if pid <= 0 { return None; }
@@ -640,16 +847,25 @@ mod native {
             if tech.eq_ignore_ascii_case("svchost") {
                 let svcs = services.get(&pid).cloned().unwrap_or_default();
                 let (name, detail) = svchost_name(&svcs);
-                // Icono: el del binario del servicio principal si es otro
-                // .exe; si no, el de svchost/Windows.
-                let icon_path = svcs.first().map(|(svc, _)| service_binary(svc))
-                    .filter(|b| !b.is_empty() && !b.to_lowercase().ends_with("svchost.exe"))
-                    .unwrap_or_else(|| path.clone());
+                // Icono: cadena completa por TODOS los servicios de este
+                // svchost (ServiceDll, ImagePath, conocido, recurso por
+                // tipo) y svchost solo al final. Cacheado por PID: una vez.
+                let mut candidates: Vec<String> = Vec::new();
+                for (svc, _) in &svcs { candidates.extend(service_icon_candidates(svc)); }
+                candidates.push(path.clone());
+                let icon_path = join_icon_candidates(candidates);
                 return Some(ProcInfo { name, tech, path, detail, icon_path });
             }
             let (prod, desc) = version_strings(&path);
             let (name, detail) = product_name(&tech, &path, &prod, &desc);
-            Some(ProcInfo { name, tech, path: path.clone(), detail, icon_path: path })
+            // Compañeros conocidos cuando el .exe del proceso no trae logo
+            // (servicios de VPN/Defender); la carpeta se prueba en la UI.
+            let mut candidates = vec![path.clone()];
+            let parent = path.rsplit_once('\\').map(|(d, _)| d.to_string()).unwrap_or_default();
+            for companion in ["ExpressVPN.exe", "expressvpn-service.exe", "SecurityHealthService.exe", "MsMpEng.exe", "Telegram.exe"] {
+                if !parent.is_empty() { candidates.push(format!(r"{parent}\{companion}")); }
+            }
+            Some(ProcInfo { name, tech, path: path.clone(), detail, icon_path: join_icon_candidates(candidates) })
         }
     }
     pub fn adapter_totals() -> (u64, u64) {
@@ -672,6 +888,13 @@ mod native {
         unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
     }
 }
+
+/// ¿Corre Grifo como administrador? Con el manifiesto de la 1.3.5 sí,
+/// salvo que Windows o el usuario cancelen el UAC.
+#[cfg(windows)]
+pub fn is_admin() -> bool { native::is_admin() }
+#[cfg(not(windows))]
+pub fn is_admin() -> bool { false }
 
 /// Hilo de medición: instantánea nativa cada 1 s con ventana visible;
 /// en bandeja/minimizado baja a 5 s (cuotas y bloqueador siguen vivos).
