@@ -284,14 +284,10 @@ impl eframe::App for Setup {
                 p.rect_filled(btn.expand(grow), Rounding::same(16.0), Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), a));
             }
             let base = if hover { ACCENT_HI } else { ACCENT };
-            let pasos = 24;
-            for i in 0..pasos {
-                let t = i as f32 / pasos as f32;
-                let seg = Rect::from_min_max(pos2(btn.left() + btn.width() * t, btn.top()), pos2(btn.left() + btn.width() * (t + 1.0 / pasos as f32) + 1.0, btn.bottom()));
-                // Recorte redondeado: solo las esquinas extremas llevan radio.
-                let radio = if i == 0 || i == pasos - 1 { 14.0 } else { 0.0 };
-                p.rect_filled(seg, Rounding::same(radio), lerp_color(base, ACCENT_LO, t * 0.55));
-            }
+            p.rect_filled(btn, Rounding::same(14.0), base);
+            // Brillo superior sutil, como el cristal de Glint.
+            let brillo = Rect::from_min_max(btn.min + vec2(14.0, 1.0), pos2(btn.right() - 14.0, btn.top() + 2.0));
+            p.rect_filled(brillo, Rounding::same(1.0), Color32::from_rgba_unmultiplied(255, 255, 255, 70));
             p.rect_stroke(btn, Rounding::same(14.0), Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 36)));
             let etiqueta = match self.estado {
                 Estado::Listo => "Instalar Grifo",
