@@ -975,6 +975,7 @@ impl GrifoView {
                 col = col.child(
                     ui::card(t)
                         .p(rems(0.625))
+                        .id(format!("prio-{path}"))
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.selected))
                         .on_click(cx.listener(move |_, _, _, cx| {

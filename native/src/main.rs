@@ -25,8 +25,8 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex, Icon, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rems, App, Bounds, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, Render,
-    SharedString, Stateful, Subscription, Window, WindowBounds, WindowOptions,
+    div, px, rems, Bounds, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, Render,
+    Stateful, Subscription, Window, WindowBounds, WindowOptions,
 };
 use palette::CmdRun;
 use std::sync::mpsc::{channel, Receiver};
@@ -72,6 +72,9 @@ const GROUPS: [(&str, &[usize]); 3] = [
 pub const DONATE_ADDR: &str = "0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073";
 
 gpui_kit::actions!(grifo, [OpenPalette]);
+
+/// Despierta la interfaz tras un cambio hecho fuera de la ventana (la llama `system`).
+pub fn wake() {}
 
 pub struct GrifoView {
     pub(crate) page: usize,
@@ -602,7 +605,7 @@ fn main() {
             let bounds = Bounds::centered(None, gpui_kit::size(px(1360.), px(860.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                min_window_size: Some(gpui_kit::size(px(1020.), px(640.))),
+                window_min_size: Some(gpui_kit::size(px(1020.), px(640.))),
                 ..TitleBar::window_options()
             };
             let _ = gpui_kit::open_window(options, cx, |window, cx| {

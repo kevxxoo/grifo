@@ -10,7 +10,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, rems, App, Context, Entity, FontWeight, KeyBinding, Subscription, Window,
+    div, px, rems, App, Context, Div, Entity, FontWeight, KeyBinding, Subscription, Window,
 };
 
 gpui_kit::actions!(
