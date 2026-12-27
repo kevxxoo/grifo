@@ -13,10 +13,7 @@ use std::time::{Duration, Instant};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo-256.png");
 /// Grifo.exe embebido por el workflow (GRIFO_PAYLOAD). Sin él (tests) va vacío.
-const PAYLOAD: &[u8] = match option_env!("GRIFO_PAYLOAD") {
-    Some(p) => include_bytes!(concat!(env!("GRIFO_PAYLOAD"))),
-    None => &[],
-};
+const PAYLOAD: &[u8] = include_bytes!(env!("GRIFO_PAYLOAD"));
 
 // Paleta Glint/Grifo: cristal oscuro, azul agua. Nada verde.
 const BG_TOP: Color32 = Color32::from_rgb(0x13, 0x18, 0x24);
