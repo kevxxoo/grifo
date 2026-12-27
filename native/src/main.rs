@@ -44,13 +44,13 @@ fn decode_logo() -> Option<(u32, u32, Vec<u8>)> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Page { Actividad, Filtros, Aplicaciones, Redes, Reglas, Bloqueador, Prioridades, Cuotas, Estadisticas, Historial, Ajustes, Actualizaciones }
+pub enum Page { Actividad, Filtros, Aplicaciones, Redes, Reglas, Bloqueador, Prioridades, Cuotas, Estadisticas, Historial, Ajustes, Actualizaciones, Ayuda }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes, Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas, Page::Estadisticas, Page::Historial, Page::Ajustes, Page::Actualizaciones];
+    pub const ALL: [Page; 12] = [Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes, Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas, Page::Estadisticas, Page::Historial, Page::Ajustes, Page::Actualizaciones, Page::Ayuda];
     pub fn title(self) -> &'static str {
         match self { Page::Actividad => "Actividad", Page::Filtros => "Filtros", Page::Aplicaciones => "Aplicaciones", Page::Redes => "Redes", Page::Reglas => "Reglas",
             Page::Bloqueador => "Bloqueador", Page::Prioridades => "Prioridades", Page::Cuotas => "Cuotas", Page::Estadisticas => "Estadísticas", Page::Historial => "Historial",
-            Page::Ajustes => "Ajustes", Page::Actualizaciones => "Actualizaciones" }
+            Page::Ajustes => "Ajustes", Page::Actualizaciones => "Actualizaciones", Page::Ayuda => "Ayuda y errores" }
     }
     pub fn about(self) -> &'static str {
         match self {
@@ -66,12 +66,13 @@ impl Page {
             Page::Historial => "Conexiones nuevas de cada día y qué se permitió o bloqueó",
             Page::Ajustes => "Aspecto, arranque, bandeja, servicio y datos",
             Page::Actualizaciones => "Versión instalada y novedades",
+            Page::Ayuda => "Reporta errores y sugiere mejoras en GitHub",
         }
     }
     pub fn icon(self) -> Icon {
         match self { Page::Actividad => Icon::Activity, Page::Filtros => Icon::Filter, Page::Aplicaciones => Icon::Apps, Page::Redes => Icon::Globe, Page::Reglas => Icon::List,
             Page::Bloqueador => Icon::Ban, Page::Prioridades => Icon::Bars, Page::Cuotas => Icon::Gauge, Page::Estadisticas => Icon::Chart, Page::Historial => Icon::Clock,
-            Page::Ajustes => Icon::Gear, Page::Actualizaciones => Icon::Download }
+            Page::Ajustes => Icon::Gear, Page::Actualizaciones => Icon::Download, Page::Ayuda => Icon::Info }
     }
     pub fn shortcut(self) -> &'static str {
         match self { Page::Actividad => "Ctrl+1", Page::Filtros => "Ctrl+2", Page::Aplicaciones => "Ctrl+3", Page::Redes => "Ctrl+4", Page::Reglas => "Ctrl+5", Page::Bloqueador => "Ctrl+6",
@@ -125,7 +126,8 @@ impl Grifo {
         self.page = p;
         self.page_since = Instant::now();
         if p == Page::Actualizaciones { self.settings_page = settings_page::UPDATES; }
-        if p == Page::Ajustes && self.settings_page == settings_page::UPDATES { self.settings_page = 0; }
+        if p == Page::Ayuda { self.settings_page = settings_page::HELP; }
+        if p == Page::Ajustes && (self.settings_page == settings_page::UPDATES || self.settings_page == settings_page::HELP) { self.settings_page = 0; }
     }
     fn go_back(&mut self) { if let Some(p) = self.back.pop() { self.fwd.push(self.page); self.page = p; self.page_since = Instant::now(); } }
     fn go_fwd(&mut self) { if let Some(p) = self.fwd.pop() { self.back.push(self.page); self.page = p; self.page_since = Instant::now(); } }
@@ -579,7 +581,7 @@ impl Grifo {
                     for p in pages { let badge = self.badge(*p); self.nav_row(ui, *p, &badge); }
                 }
                 // Abajo: medidor en vivo, Ajustes y Actualizaciones (como "Settings" al pie de la barra de Glint)
-                let bottom_h = 112.0 + sp(2.0) + th::NAV_ROW * 2.0 + 4.0;
+                let bottom_h = 112.0 + sp(2.0) + th::NAV_ROW * 3.0 + 6.0;
                 let room = ui.available_height() - bottom_h;
                 if room > 0.0 { ui.add_space(room); }
                 self.rail_meter(ui);
@@ -587,6 +589,7 @@ impl Grifo {
                 self.nav_row(ui, Page::Ajustes, "");
                 let badge = if self.update_url.is_some() { "1".to_string() } else { String::new() };
                 self.nav_row(ui, Page::Actualizaciones, &badge);
+                self.nav_row(ui, Page::Ayuda, "");
             });
     }
     fn badge(&self, p: Page) -> String {
@@ -799,7 +802,7 @@ impl Grifo {
             Page::Cuotas => self.page_cuotas(ui),
             Page::Estadisticas => self.page_estadisticas(ui),
             Page::Historial => self.page_historial(ui),
-            Page::Ajustes | Page::Actualizaciones => self.page_ajustes(ui),
+            Page::Ajustes | Page::Actualizaciones | Page::Ayuda => self.page_ajustes(ui),
         }
     }
 

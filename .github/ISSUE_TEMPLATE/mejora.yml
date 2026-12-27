@@ -1,0 +1,21 @@
+name: Sugerir una mejora
+description: Una idea para que Grifo sea mejor
+title: "[Mejora] "
+labels: ["mejora"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Tu idea
+      description: ¿Qué te gustaría que Grifo hiciera?
+    validations:
+      required: true
+  - type: textarea
+    id: para-que
+    attributes:
+      label: ¿Para qué te serviría?
+  - type: textarea
+    id: ejemplo
+    attributes:
+      label: Ejemplo o captura
+      description: Si otro programa lo hace así, cuéntalo o pega una captura.
