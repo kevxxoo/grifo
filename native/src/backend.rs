@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.6";
+pub const VERSION: &str = "1.3.7";
 pub const UPDATE_REPO: &str = "kevxxoo/grifo";
 
 #[derive(Clone, Default, Debug)]

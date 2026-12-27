@@ -95,6 +95,44 @@ fn reg_query_has(key: &str, value: &str) -> bool {
     c.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+
+/// Abre Grifo como administrador (un solo UAC). Grifo.exe lleva manifiesto
+/// requireAdministrator: lanzarlo con CreateProcess normal desde este
+/// instalador (sin elevar) falla con ERROR_ELEVATION_REQUIRED (740) y el
+/// botón «Abrir Grifo» no hacía nada. La vía correcta es ShellExecuteExW
+/// con el verbo «runas». Devuelve Err con mensaje claro si el usuario
+/// cancela el UAC o Windows no puede abrirlo; nunca falla en silencio.
+fn abrir_grifo_como_admin(exe: &std::path::Path) -> Result<(), String> {
+    if !exe.exists() { return Err("No se encontró Grifo.exe en la carpeta.".into()); }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+        use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+        let w = |t: &str| -> Vec<u16> { t.encode_utf16().chain([0]).collect() };
+        let (verb, file) = (w("runas"), w(&exe.to_string_lossy()));
+        let dir = w(&exe.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default());
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpDirectory = dir.as_ptr();
+        info.nShow = 1; // SW_SHOWNORMAL
+        if ShellExecuteExW(&mut info) != 0 {
+            // Confirmar que el proceso arrancó de verdad antes de cerrar.
+            if !info.hProcess.is_null() { CloseHandle(info.hProcess); return Ok(()); }
+            return Err("No se confirmó el arranque. Ábrelo desde el acceso directo.".into());
+        }
+        match GetLastError() {
+            1223 => Err("Cancelaste el permiso. Pulsa Abrir y acepta el aviso.".into()),
+            740 => Err("Sin aviso de Windows. Clic derecho → Ejecutar como admin.".into()),
+            e => Err(format!("Windows no pudo abrir Grifo (error {e}).")),
+        }
+    }
+    #[cfg(not(windows))]
+    { let _ = exe; Ok(()) }
+}
+
 type Tx = std::sync::mpsc::Sender<(f32, String, Result<(), String>)>;
 fn paso(tx: &Tx, p: f32, s: &str) { let _ = tx.send((p, s.to_string(), Ok(()))); }
 
@@ -357,7 +395,9 @@ impl Setup {
             p.rect(card, 16.0, tk.card, Stroke::new(1.0_f32, tk.border));
             let detalle = match self.estado {
                 Estado::Listo => format!("Se instalará en {}", self.dir.display()),
-                Estado::Hecho => format!("Instalado en {}", self.dir.display()),
+                Estado::Hecho => if self.detalle.is_empty() || self.detalle == "Instalado" {
+                    format!("Instalado en {}", self.dir.display())
+                } else { self.detalle.clone() },
                 Estado::Desinstalar => format!("Instalado en {}", self.dir.display()),
                 Estado::Error => "Revisa el mensaje y vuelve a intentarlo".to_string(),
                 _ => self.detalle.clone(),
@@ -417,9 +457,12 @@ impl Setup {
                 match self.estado {
                     Estado::Listo | Estado::Error | Estado::Desinstalar => { self.progreso = 0.0; self.objetivo = 0.0; self.arrancar(); }
                     Estado::Hecho => {
-                        // Grifo.exe lleva manifiesto: un UAC y ya mide por app.
-                        let mut c = std::process::Command::new(self.dir.join("Grifo.exe")); quiet(&mut c); let _ = c.spawn();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        // Como administrador con un solo UAC (verbo runas).
+                        // Si se cancela, el instalador se queda y lo dice.
+                        match abrir_grifo_como_admin(&self.dir.join("Grifo.exe")) {
+                            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                            Err(e) => { self.detalle = e; }
+                        }
                     }
                     Estado::Desinstalado => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                     _ => {}
