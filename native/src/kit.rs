@@ -443,7 +443,13 @@ pub fn table_header(ui: &mut Ui, cols: &[(&str, f32)]) {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (name, w) in cols {
             let (r, _) = ui.allocate_exact_size(vec2(*w, 28.0), Sense::hover());
-            ui.painter().text(pos2(r.left() + sp(2.0), r.center().y), Align2::LEFT_CENTER, *name, th::font(th::XS), tk.muted_fg);
+            // Columnas de cifras a la derecha, píldoras al centro (como NetLimiter), texto a la izquierda.
+            let (align, x) = match *name {
+                "Bajada" | "Subida" | "Conex." | "Descargado" | "Enviado" | "Hoy" => (Align2::RIGHT_CENTER, r.right() - sp(2.0)),
+                "Lím. bajada" | "Lím. subida" | "Bloqueo" => (Align2::CENTER_CENTER, r.center().x),
+                _ => (Align2::LEFT_CENTER, r.left() + sp(2.0)),
+            };
+            ui.painter().text(pos2(x, r.center().y), align, *name, th::font(th::XS), tk.muted_fg);
         }
     });
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -472,4 +478,10 @@ pub fn cell_text(ui: &Ui, r: Rect, s: &str, color: Color32) {
     let g = ui.painter().layout(s.to_string(), th::font(th::SM - 0.5), color, f32::INFINITY);
     let clip = ui.painter().with_clip_rect(r);
     clip.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, color);
+}
+/// Texto de celda alineado a la derecha (columnas de cifras).
+pub fn cell_text_right(ui: &Ui, r: Rect, s: &str, color: Color32) {
+    let g = ui.painter().layout_no_wrap(s.to_string(), th::font(th::SM - 0.5), color);
+    let clip = ui.painter().with_clip_rect(r);
+    clip.galley(pos2(r.right() - g.size().x, r.center().y - g.size().y / 2.0), g, color);
 }

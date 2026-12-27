@@ -392,7 +392,7 @@ impl Grifo {
     }
     fn badge(&self, p: Page) -> String {
         let n = match p {
-            Page::Actividad => self.snap.apps.len(),
+            Page::Actividad => self.snap.apps.iter().filter(|a| !self.settings.hidden.contains(&a.path)).count(),
             Page::Reglas => self.rules.len(),
             Page::Filtros => self.settings.filters.len(),
             Page::Cuotas => self.quotas.len(),
