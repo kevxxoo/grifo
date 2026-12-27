@@ -181,10 +181,12 @@ impl Grifo {
                 if asc { ord } else { ord.reverse() }
             });
         }
-        let wide = width > 820.0;
-        // Columnas de NetLimiter: velocidad, límites, bloqueo, prioridad, conexiones y totales.
-        let mut cols: Vec<(&str, f32)> = vec![("Aplicación", 0.0), ("Bajada", 100.0), ("Subida", 100.0), ("Lím. bajada", 78.0), ("Lím. subida", 78.0), ("Bloqueo", 48.0)];
-        if wide { cols.push(("Prioridad", 78.0)); cols.push(("Descargado", 86.0)); cols.push(("Enviado", 80.0)); }
+        let wide = width > 980.0;
+        // Columnas de NetLimiter: velocidad, límites, prioridad (acceso
+        // directo, orden de Kevin: entre Lím. subida y Bloqueo, siempre
+        // visible), bloqueo, conexiones y totales si hay ancho.
+        let mut cols: Vec<(&str, f32)> = vec![("Aplicación", 0.0), ("Bajada", 94.0), ("Subida", 94.0), ("Lím. bajada", 74.0), ("Lím. subida", 74.0), ("Prioridad", 76.0), ("Bloqueo", 46.0)];
+        if wide { cols.push(("Descargado", 86.0)); cols.push(("Enviado", 80.0)); }
         cols.push(("Conex.", 42.0));
         let fixed: f32 = cols.iter().map(|c| c.1).sum();
         cols[0].1 = (width - fixed - 4.0).max(150.0);
@@ -318,8 +320,20 @@ impl Grifo {
                             if bresp.on_hover_text(if blocked { "Permitir" } else { "Bloquear (entrada y salida)" }).clicked() { cell_clicks.push(2); }
                         }
                         "Prioridad" => {
-                            let pc = match rule.priority.as_str() { "Crítica" => tk.destructive, "Alta" => tk.warning, "Baja" => tk.faint, _ => tk.muted_fg };
-                            kit::cell_text(ui, r, &rule.priority, pc);
+                            // Acceso directo como los límites: pastilla clicable
+                            // que pasa a la siguiente prioridad DSCP (misma
+                            // lógica que el panel derecho y Prioridades).
+                            let (pc, on) = match rule.priority.as_str() {
+                                "Crítica" => (tk.destructive, true),
+                                "Alta" => (tk.warning, true),
+                                "Baja" => (tk.faint, true),
+                                _ => (tk.muted_fg, false),
+                            };
+                            let pr = Rect::from_min_size(pos2(r.left(), r.center().y - 11.0), vec2((r.width() - 4.0).min(90.0), 22.0));
+                            let presp = ui.interact(pr, id.with("prio"), Sense::click());
+                            ui.painter().rect(pr, th::PILL, if on { alpha(pc, 0.14) } else if presp.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { alpha(pc, 0.5) } else { tk.border }));
+                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, &rule.priority, th::font(th::XS), pc);
+                            if presp.on_hover_text("Editar prioridad · clic para cambiar (Normal → Alta → Crítica → Baja)").clicked() { cell_clicks.push(5); }
                         }
                         "Descargado" => { let v = self.today.apps.get(&a.path).map(|x| x.rx).unwrap_or(0); kit::cell_text(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
                         "Enviado" => { let v = self.today.apps.get(&a.path).map(|x| x.tx).unwrap_or(0); kit::cell_text(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
@@ -334,12 +348,23 @@ impl Grifo {
             }
         });
         for (p, act) in actions {
-            let Some(a) = self.snap.apps.iter().find(|x| x.key == p).cloned() else { continue };
+            // `apps` incluye las sin conexión: sus celdas también actúan.
+            let Some(a) = apps.iter().find(|x| x.key == p).cloned() else { continue };
             match act {
                 0 => self.selected = p,
                 1 => { self.selected = p; self.dialog = Some(Dialog::Rule(self.rule_for(&a), self.rules.contains_key(&a.path))); }
                 2 => self.toggle_block(&a),
                 4 => { if !self.expanded.remove(&p) { self.expanded.insert(p); } }
+                5 => {
+                    // Siguiente prioridad en el ciclo, guardada con la misma
+                    // regla que usa el panel derecho (DSCP en core/backend).
+                    self.selected = p;
+                    let mut r = self.rule_for(&a);
+                    r.priority = match r.priority.as_str() {
+                        "Normal" => "Alta", "Alta" => "Crítica", "Crítica" => "Baja", _ => "Normal",
+                    }.into();
+                    self.save_rule(r);
+                }
                 _ => {}
             }
         }
