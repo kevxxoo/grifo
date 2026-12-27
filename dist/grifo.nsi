@@ -173,7 +173,7 @@ Function PaginaC
   ${NSD_AddStyle} $BtnCtl ${SS_CENTER}|${SS_CENTERIMAGE}|${SS_NOTIFY}
   ${NSD_OnClick} $BtnCtl BotonPrincipal
 
-  ${NSD_CreateLabel} 40 428 480 22 "Versión ${VERSION} · Gratis · Sin telemetría · github.com/kevxxoo/grifo"
+  ${NSD_CreateLabel} 40 428 480 22 "Versión ${VERSION} · Gratis · Sin telemetría · github.com/kxxqva/grifo"
   Pop $FootCtl
   SendMessage $FootCtl ${WM_SETFONT} $FontSmall 1
   SetCtlColors $FootCtl ${FOOT} ${BG}

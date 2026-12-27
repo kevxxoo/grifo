@@ -247,11 +247,11 @@ impl Grifo {
                     ui.vertical(|ui| {
                         kit::semi(ui, format!("Grifo {VERSION}"), 18.0, tk.foreground);
                         kit::label(ui, "Control de ancho de banda por aplicación para Windows. Gratis y de código abierto (MIT).", th::XS, tk.muted_fg);
-                        kit::label(ui, "© Kevin Vazquez · github.com/kevxxoo/grifo", th::XS, tk.muted_fg);
+                        kit::label(ui, "© Kevin Vazquez · github.com/kxxqva/grifo", th::XS, tk.muted_fg);
                     });
                 });
             });
-            rows.row("Código fuente", "github.com/kevxxoo/grifo", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kevxxoo/grifo"); } });
+            rows.row("Código fuente", "github.com/kxxqva/grifo", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kxxqva/grifo"); } });
         });
         kit::section(ui, "Licencias", |rows| {
             rows.note("El diseño (paleta clara y oscura, escala de espacios, radios, alturas de fila, sombras, tiempos y curvas de animación, estructura de ajustes, paleta de comandos y menús) está portado de Glint, de Shadi Sadi (shadijhade), bajo licencia MIT.");
@@ -267,13 +267,13 @@ impl Grifo {
 
     fn s_ayuda(&mut self, ui: &mut Ui) {
         let ver = VERSION;
-        let bug = format!("https://github.com/kevxxoo/grifo/issues/new?template=error.yml&title=%5BError%5D%20&version={ver}");
-        let idea = "https://github.com/kevxxoo/grifo/issues/new?template=mejora.yml&title=%5BMejora%5D%20".to_string();
+        let bug = format!("https://github.com/kxxqva/grifo/issues/new?template=error.yml&title=%5BError%5D%20&version={ver}");
+        let idea = "https://github.com/kxxqva/grifo/issues/new?template=mejora.yml&title=%5BMejora%5D%20".to_string();
         kit::section(ui, "GitHub", |rows| {
             rows.note("Se abre GitHub en tu navegador. Grifo no envía nada por ti: tú escribes el reporte y tú decides si lo publicas. Sin telemetría.");
             rows.row("Reportar un error", "Plantilla lista con tu versión de Grifo", |ui| { if kit::button(ui, Btn::Primary, Some(Icon::Warning), "Reportar").clicked() { system::open_url(&bug); } });
             rows.row("Sugerir una mejora", "Una idea para que Grifo sea mejor", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::Plus), "Sugerir").clicked() { system::open_url(&idea); } });
-            rows.row("Ver errores y mejoras", "Lo que la gente ya reportó en GitHub", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::List), "Ver").clicked() { system::open_url("https://github.com/kevxxoo/grifo/issues"); } });
+            rows.row("Ver errores y mejoras", "Lo que la gente ya reportó en GitHub", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::List), "Ver").clicked() { system::open_url("https://github.com/kxxqva/grifo/issues"); } });
         });
         kit::section(ui, "Antes de reportar", |rows| {
             rows.note("Cuenta qué pasó, qué esperabas y los pasos para repetirlo. Una captura de pantalla ayuda muchísimo. No pegues contraseñas ni datos personales.");
@@ -315,7 +315,7 @@ impl Grifo {
         });
         kit::section(ui, "", |rows| {
             rows.switch_row("Comprobar al abrir", "Consulta las versiones publicadas en GitHub", &mut s.check_updates);
-            rows.row("Todas las versiones", "github.com/kevxxoo/grifo/releases", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kevxxoo/grifo/releases"); } });
+            rows.row("Todas las versiones", "github.com/kxxqva/grifo/releases", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kxxqva/grifo/releases"); } });
         });
         if check { self.start_update_check(); }
         let _ = (tk, backend::UPDATE_REPO);
