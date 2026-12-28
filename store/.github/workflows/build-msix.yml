@@ -1,0 +1,40 @@
+# Workflow listo para copiar al repo kxxqva/grifo como
+# .github/workflows/build-msix.yml CUANDO Kevin lo autorice.
+# No se ha subido nada. Construye el .msix en un runner Windows
+# (makeappx/mt no existen en Linux) y lo deja como artefacto.
+# Antes de usarlo: poner los tres valores de Partner Center en
+# Settings > Secrets and variables > Actions > Variables:
+#   MSSTORE_IDENTITY_NAME, MSSTORE_PUBLISHER, MSSTORE_PUBLISHER_DISPLAY
+# y copiar la carpeta store/package + store/build-msix.ps1 al repo.
+name: Build MSIX (Microsoft Store)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descargar Grifo portable 1.3.10 de la release
+        shell: pwsh
+        run: |
+          Invoke-WebRequest `
+            -Uri "https://github.com/kxxqva/grifo/releases/download/v1.3.10/Grifo-1.3.10-portable.zip" `
+            -OutFile portable.zip
+          Expand-Archive portable.zip -DestinationPath portable
+          Copy-Item portable\Grifo-1.3.10-portable.exe store\package\Grifo.exe
+
+      - name: Construir .msix
+        shell: pwsh
+        run: |
+          .\store\build-msix.ps1 `
+            -IdentityName "${{ vars.MSSTORE_IDENTITY_NAME }}" `
+            -Publisher "${{ vars.MSSTORE_PUBLISHER }}" `
+            -PublisherDisplayName "${{ vars.MSSTORE_PUBLISHER_DISPLAY }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Grifo-1.3.10-msix
+          path: store/Grifo-1.3.10.msix

@@ -1,0 +1,35 @@
+Parche PROPUESTO (no aplicado a la fuente) para la build de la Store.
+Objetivo: abrir sin UAC; elevar solo bajo demanda del usuario.
+Aplicar sobre native/src/main.rs de grifo-1310 y recompilar, o mantener
+una rama/flag GRIFO_STORE. La build de GitHub puede seguir como está.
+
+--- a/native/src/main.rs
++++ b/native/src/main.rs
+@@
+ fn main() -> eframe::Result {
+     // El mismo .exe renombrado a setup/uninstall actúa como instalador.
+     if setup::should_run() { return setup::run(); }
+-    // Administrador sin pedirlo cada vez: el manifiesto ya eleva al abrir
+-    // (un UAC). Esto es solo respaldo si el binario no lo llevara: un
+-    // intento, y si se cancela se sigue con banner corto, sin bucle.
+-    if cfg!(windows) && !backend::is_admin()
+-        && !std::env::args().any(|a| a == "--elevated" || a == "--no-admin")
+-        && system::try_relaunch_as_admin() {
+-        return Ok(());
+-    }
++    // Build Store (MSIX): abrir SIN administrador. La interfaz y las
++    // conexiones reales funcionan sin elevar; la medición ETW y las
++    // reglas QoS/firewall piden administrador solo cuando el usuario
++    // las aplica (botón «Abrir como administrador» en Ajustes y aviso
++    // al guardar una regla). Nada de UAC al abrir: certificación.
++    // En la build de GitHub el manifiesto requireAdministrator sigue
++    // elevando al abrir como hasta ahora.
+     let tray_start = std::env::args().any(|a| a == "--tray");
+
+Además, en la build Store:
+- Manifiesto del exe en asInvoker (lo hace build-msix.ps1 con mt.exe).
+- Al guardar una regla sin ser admin: mostrar aviso con botón
+  «Abrir como administrador» en vez de fallar en silencio.
+- Opcional si certificación lo observa: ocultar la tarjeta de
+  donaciones USDT y el chequeo de actualización a GitHub (la Store
+  actualiza sola).

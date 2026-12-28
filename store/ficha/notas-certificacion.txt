@@ -1,0 +1,45 @@
+NOTAS PARA CERTIFICACIÓN (pegar en "Notes for certification")
+--------------------------------------------------------------
+Grifo is a free, open-source per-application bandwidth monitor and
+limiter for Windows (native Rust/egui, no WebView). No account, no
+login, no telemetry, no ads. All data (settings, rules, statistics,
+history) is stored locally in the user's profile (~/.grifo).
+
+Administrator permission: Grifo opens without elevation. Windows
+requires administrator rights only for the features the user explicitly
+applies: (1) upload-rate limits and DSCP priority via Windows QoS
+(New-NetQosPolicy), (2) per-app inbound/outbound blocking via Windows
+Firewall rules (New-NetFirewallRule, rules named "Grifo-*" scoped to
+the single program the user chose), and (3) per-process byte counters
+via ETW. If the user declines the UAC prompt, the app keeps working as
+a connection monitor without rules. No drivers and no Windows services
+are installed. Rules created by Grifo can be removed from inside the
+app, and uninstalling does not leave services behind.
+
+Network use: the only outbound request is an optional update check to
+api.github.com/repos/kxxqva/grifo (reads the latest release tag and
+only notifies; it never downloads or executes code). Help buttons open
+the project's GitHub pages in the user's browser. Nothing else is sent
+anywhere; there is no analytics or crash reporting.
+
+Download limits honesty: Windows QoS cannot throttle inbound traffic
+per app, so a download limit value is stored and clearly marked in the
+UI as not applied. Upload limits and firewall blocking are real.
+
+How to test: launch Grifo (no UAC). The Activity page lists real
+connections per application. To test a rule, pick any app, set an
+upload limit or block it, and accept the UAC prompt; the rule is
+applied through QoS/Windows Firewall and can be removed from the same
+screen. Declining UAC leaves the monitor fully usable.
+
+JUSTIFICACIÓN DE runFullTrust (pegar en "Submission options")
+--------------------------------------------------------------
+Grifo is a packaged classic Win32 desktop app (Desktop Bridge, medium
+integrity). It needs runFullTrust to run as a regular desktop program:
+enumerate processes and TCP/UDP connections, read per-process network
+counters via ETW, store its settings/rules in the user profile, show a
+system-tray icon, and invoke PowerShell cmdlets (New-NetQosPolicy /
+New-NetFirewallRule) to apply the bandwidth rules the user creates.
+runFullTrust does not grant administrator rights; elevation is
+requested separately, only when the user applies a rule. The package
+declares no other restricted capabilities (no allowElevation).
