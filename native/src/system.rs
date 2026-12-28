@@ -115,6 +115,7 @@ pub fn try_relaunch_as_admin() -> bool {
 /// Reabre Grifo elevado (UAC) y cierra esta copia para que la nueva pueda quedarse con la instancia única.
 pub fn relaunch_as_admin() {
     if try_relaunch_as_admin() {
+        crate::driver::stop();
         crate::core::core().save_all();
         std::process::exit(0);
     } else {
@@ -254,6 +255,7 @@ mod tray {
                 let nid = data(hwnd);
                 Shell_NotifyIconW(NIM_DELETE, &nid);
                 EXIT_REQ.store(true, Ordering::Relaxed);
+                crate::driver::stop();
                 core().save_all();
                 std::process::exit(0);
             }

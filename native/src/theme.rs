@@ -198,17 +198,28 @@ pub fn r(v: f32) -> Rounding { Rounding::same(v) }
 pub fn window_radius(ctx: &egui::Context) -> f32 {
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) { 0.0 } else { WINDOW_RADIUS }
 }
-/// Fondo exterior de la ventana: cristal chrome con esquinas Mac y borde
-/// fino. Lo de dentro pinta transparente para no tapar las esquinas.
+/// Fondo exterior de la ventana: cristal chrome con esquinas Mac.
+/// Lo de dentro pinta transparente para no tapar las esquinas. El borde
+/// no va aquí: se pinta encima de todo al final (paint_window_border),
+/// para que ningún panel lo tape y no queden dos líneas.
 pub fn paint_window_background(p: &egui::Painter, rect: egui::Rect, radius: f32) {
     let tk = t();
-    let rect = rect.shrink(0.5);
-    p.rect(rect, radius, tk.chrome, Stroke::new(1.0_f32, tk.border));
-    // Brillo superior de cristal, solo en el borde de arriba.
-    if radius > 0.0 {
-        let top = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + 1.0));
-        p.rect_filled(top.shrink2(egui::vec2(radius * 0.7, 0.0)), 0.0, alpha(Color32::WHITE, if tk.dark { 0.10 } else { 0.55 }));
-    }
+    p.rect_filled(rect.shrink(0.5), radius, tk.chrome);
+}
+/// Línea fina alrededor de toda la ventana, siguiendo las esquinas
+/// redondeadas, para que Grifo no se pierda sobre fondos parecidos
+/// (oscuro sobre oscuro, claro sobre claro). Clara translúcida en tema
+/// oscuro y oscura translúcida en tema claro: se distingue sin verse
+/// dura. Se llama al final del fotograma, encima de paneles y diálogos.
+/// Maximizada el radio es 0 y la línea queda pegada al borde de la
+/// pantalla, completa y sin cortes.
+pub fn paint_window_border(ctx: &egui::Context) {
+    let tk = t();
+    let color = if tk.dark { alpha(Color32::WHITE, 0.24) } else { alpha(hsl(240.0, 10.0, 10.0), 0.22) };
+    // Trazo de 2 px centrado 1 px dentro del borde: se ve ~1 px, parejo
+    // en los cuatro lados (con 1 px exacto, abajo/derecha se perdía).
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("grifo-window-border")));
+    painter.rect_stroke(ctx.screen_rect().shrink(1.0), (window_radius(ctx) - 0.5).max(0.0), Stroke::new(2.0_f32, color));
 }
 /// Recorte nativo de la ventana con esquinas redondas estilo Mac.
 /// Solo se reaplica si cambia tamaño, escala o maximizado: cero coste

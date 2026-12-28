@@ -3,7 +3,7 @@
 ; Sin asistente de pasos: pulsar, instalar encima de la versión anterior y abrir.
 Unicode True
 !ifndef VERSION
-  !define VERSION "1.3.1"
+  !define VERSION "1.3.13"
 !endif
 Name "Grifo"
 Caption "Grifo ${VERSION}"
@@ -224,6 +224,11 @@ Function Instalar
   StrCpy $R1 "Reemplazando Grifo.exe…"
   Call Progreso
   File /oname=Grifo.exe "Grifo-portable.exe"
+  ; Driver de bajada junto a Grifo.exe (WinDivert firmado, LGPLv3)
+  nsExec::ExecToLog 'sc stop WinDivert'
+  File /oname=WinDivert.dll "..\native\vendor\windivert\WinDivert.dll"
+  File /oname=WinDivert64.sys "..\native\vendor\windivert\WinDivert64.sys"
+  File /oname=LICENSE-WinDivert.txt "..\native\vendor\windivert\LICENSE-WinDivert.txt"
   Delete /REBOOTOK "$INSTDIR\Grifo.exe.old"
   Delete "$INSTDIR\Grifo-portable.exe"
 
@@ -244,6 +249,9 @@ Function Instalar
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "DisplayIcon" "$INSTDIR\Grifo.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "UninstallString" "$INSTDIR\uninstall.exe"
+  ; Tamaño real en KB: sin EstimatedSize, Windows deja el espacio en blanco
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo" "EstimatedSize" $0
 
   StrCpy $R0 100
   StrCpy $R1 "Instalado en $INSTDIR"
@@ -256,7 +264,13 @@ Section "Grifo" SecMain
 SectionEnd
 
 Section "Uninstall"
+  nsExec::ExecToLog 'taskkill /IM Grifo.exe /F'
+  nsExec::ExecToLog 'sc stop WinDivert'
+  nsExec::ExecToLog 'sc delete WinDivert'
   Delete "$INSTDIR\Grifo.exe"
+  Delete /REBOOTOK "$INSTDIR\WinDivert.dll"
+  Delete /REBOOTOK "$INSTDIR\WinDivert64.sys"
+  Delete "$INSTDIR\LICENSE-WinDivert.txt"
   Delete "$DESKTOP\Grifo.lnk"
   RMDir /r "$SMPROGRAMS\Grifo"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo"

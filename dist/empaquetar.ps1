@@ -6,7 +6,7 @@
 # GRIFO_PAYLOAD apuntando a ese portable.
 $ErrorActionPreference = 'Stop'
 
-$version = '1.3.9'
+$version = '1.3.13'
 if (Test-Path 'native/Cargo.toml') {
   $m = Select-String -Path 'native/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
   if ($m) { $version = $m.Matches[0].Groups[1].Value }
@@ -46,7 +46,14 @@ $portableZip = "dist/Grifo-$version-portable.zip"
 
 Copy-Item $origenInstalador $instalador -Force
 Copy-Item $origenPortable $portableExe -Force
-Compress-Archive -Path $portableExe -DestinationPath $portableZip -Force
+# Portable con driver al lado: DLL + SYS firmados + licencia. Si el .exe
+# portable va solo, Grifo extrae los embebidos a %LOCALAPPDATA%\Grifo\driver-2.2.2.
+$driverDir = 'native/vendor/windivert'
+foreach ($f in @('WinDivert.dll','WinDivert64.sys','LICENSE-WinDivert.txt')) {
+  if (-not (Test-Path "$driverDir/$f")) { throw "Falta el driver $driverDir/$f" }
+  Copy-Item "$driverDir/$f" "dist/$f" -Force
+}
+Compress-Archive -Path @($portableExe,'dist/WinDivert.dll','dist/WinDivert64.sys','dist/LICENSE-WinDivert.txt') -DestinationPath $portableZip -Force
 
 foreach ($archivo in @($instalador, $portableExe, $portableZip)) {
   if (-not (Test-Path $archivo)) { throw "Falta el archivo $archivo" }

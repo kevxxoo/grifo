@@ -301,7 +301,7 @@ impl Grifo {
                             let on = rule.dl_kbps > 0;
                             ui.painter().rect(pr, th::PILL, if on { alpha(tk.dl, 0.14) } else if presp.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { alpha(tk.dl, 0.5) } else { tk.border }));
                             ui.painter().text(pr.center(), Align2::CENTER_CENTER, txt, th::font(th::XS), if on { tk.dl } else { tk.muted_fg });
-                            if presp.on_hover_text("Límite de bajada (se guarda; Windows no permite aplicarlo por app sin un driver)").clicked() { cell_clicks.push(1); }
+                            if presp.on_hover_text("Límite de bajada real con el driver incluido, también con VPN (administrador)").clicked() { cell_clicks.push(1); }
                         }
                         "Lím. subida" => {
                             let txt = if rule.ul_kbps > 0 { format!("{} kbps", rule.ul_kbps) } else { "Sin límite".into() };
@@ -481,7 +481,7 @@ impl Grifo {
             rows.row("Límite de subida", "Real, con QoS de Windows", |ui| {
                 if kit::button(ui, Btn::Secondary, None, &if rule.ul_kbps > 0 { format!("{} kbps", rule.ul_kbps) } else { "Sin límite".into() }).clicked() { open_rule = true; }
             });
-            rows.row("Límite de bajada", "QoS no regula la entrada", |ui| { kit::label(ui, if rule.dl_kbps > 0 { format!("{} kbps", rule.dl_kbps) } else { "—".into() }, th::XS, tk.muted_fg); });
+            rows.row("Límite de bajada", "Real, con el driver incluido", |ui| { kit::label(ui, if rule.dl_kbps > 0 { format!("{} kbps", rule.dl_kbps) } else { "—".into() }, th::XS, tk.muted_fg); });
             rows.row("Prioridad", "Marca DSCP", |ui| {
                 egui::ComboBox::from_id_salt(("prio", &a.path)).width(96.0).selected_text(rule.priority.clone()).show_ui(ui, |ui| {
                     for p in store::PRIORITIES { ui.selectable_value(&mut rule.priority, p.to_string(), p); }
@@ -728,7 +728,7 @@ impl Grifo {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let mut s = self.settings.clone();
             kit::section(ui, "Motores", |rows| {
-                rows.switch_row("Limitador", "Aplica los límites de subida (QoS). Apagado, las reglas se guardan pero no actúan.", &mut s.limiter_on);
+                rows.switch_row("Limitador", "Subida con QoS y bajada con el driver incluido. Apagado, las reglas se guardan pero no actúan.", &mut s.limiter_on);
                 rows.switch_row("Bloqueador", "Aplica los bloqueos en el firewall de Windows.", &mut s.blocker_on);
                 rows.switch_row("Prioridades", "Marca el tráfico con DSCP según la prioridad.", &mut s.prio_on);
             });
@@ -1102,7 +1102,7 @@ impl Grifo {
                                 }
                             });
                         });
-                        rows.row("Límite de bajada", "Se guarda, pero Windows no permite aplicarlo por app con QoS", |ui| { kit::number_field(ui, "dl", &mut r.dl_kbps, 70.0, "kbps"); });
+                        rows.row("Límite de bajada", "Real, con el driver incluido, también con VPN: se frena dentro del túnel. Pide administrador. 0 = sin límite", |ui| { kit::number_field(ui, "dl", &mut r.dl_kbps, 70.0, "kbps"); });
                         rows.row("Prioridad", "Marca DSCP del tráfico de la app", |ui| {
                             let mut i = store::PRIORITIES.iter().position(|p| *p == r.priority).unwrap_or(2);
                             if kit::segmented(ui, &mut i, &store::PRIORITIES) { r.priority = store::PRIORITIES[i].into(); }

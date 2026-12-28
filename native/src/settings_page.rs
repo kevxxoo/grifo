@@ -30,10 +30,10 @@ const INDEX: [(usize, &str, &str); 27] = [
     (0, "Densidad de las listas", "compacta filas"), (0, "Unidades de velocidad", "kbps mbps kb/s"),
     (1, "Abrir Grifo al iniciar Windows", "arranque inicio registro"), (1, "Empezar oculto en la bandeja", "minimizado"), (1, "Cerrar a la bandeja", "bandeja tray icono"),
     (1, "Velocidad en el icono de la bandeja", "tooltip"), (1, "Comprobar actualizaciones al abrir", "version"),
-    (2, "Limitador", "qos subida"), (2, "Bloqueador", "firewall"), (2, "Prioridades", "dscp"), (2, "Abrir como administrador", "admin permisos uac"),
+    (2, "Limitador", "qos subida bajada driver windivert"), (2, "Bloqueador", "firewall"), (2, "Prioridades", "dscp"), (2, "Abrir como administrador", "admin permisos uac"),
     (3, "Modo para apps nuevas", "preguntar denegar permitir ask"), (3, "Apps de Windows", "sistema excluir"),
     (4, "Guardar estadísticas", "consumo"), (4, "Guardar historial", "conexiones csv"), (4, "Días que se conservan", "borrar antiguos"), (4, "Avisos de cuota", "notificacion"),
-    (5, "Carpeta de datos", "json configuracion"), (5, "Exportar configuración", "copia respaldo"), (6, "Licencias", "mit glint"), (7, "Buscar actualizaciones", "version nueva"),
+    (5, "Carpeta de datos", "json configuracion"), (5, "Exportar configuración", "copia respaldo"), (6, "Licencias", "mit glint windivert lgpl driver"), (7, "Buscar actualizaciones", "version nueva"),
     (9, "Reportar un error", "bug fallo github issue"), (9, "Sugerir una mejora", "idea sugerencia github"), (9, "Ver errores y mejoras", "github issues lista"),
 ];
 
@@ -169,7 +169,7 @@ impl Grifo {
     fn s_servicio(&mut self, ui: &mut Ui, s: &mut store::Settings) {
         let tk = t();
         kit::section(ui, "Motores", |rows| {
-            rows.switch_row("Limitador", "Límites de subida con QoS de Windows", &mut s.limiter_on);
+            rows.switch_row("Limitador", "Subida con QoS de Windows y bajada con el driver incluido (WinDivert)", &mut s.limiter_on);
             rows.switch_row("Bloqueador", "Bloqueos en el firewall de Windows", &mut s.blocker_on);
             rows.switch_row("Prioridades", "Marcas DSCP por app", &mut s.prio_on);
         });
@@ -259,6 +259,8 @@ impl Grifo {
             rows.full(|ui| {
                 ui.add(egui::Label::new(egui::RichText::new(GLINT_MIT).size(th::XXS + 0.5).color(tk.muted_fg).family(egui::FontFamily::Monospace)).wrap());
             });
+            rows.note("El límite de bajada usa WinDivert 2.2.2, driver firmado de terceros incluido junto a Grifo (WinDivert.dll + WinDivert64.sys), bajo licencia LGPLv3. Solo captura cuando hay un límite de bajada activo y Grifo corre como administrador. Con VPN de adaptador virtual (WireGuard, Lightway sin Turbo, OpenVPN…) frena dentro del túnel, por aplicación, sin frenar el resto de la VPN; si tu VPN no crea adaptador virtual (ej. Lightway Turbo), el diagnóstico en ~/.grifo/driver-vpn.log dice si los flujos casan. La licencia completa va en LICENSE-WinDivert.txt junto al programa.");
+            rows.row("WinDivert", "reqrypt.org/windivert · LGPLv3", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://reqrypt.org/windivert.html"); } });
             rows.note("Interfaz hecha con egui/eframe (MIT/Apache-2.0). Fuente Segoe UI de Windows, leída del sistema (no se incluye).");
         });
         donate_card(ui);

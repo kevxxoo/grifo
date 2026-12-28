@@ -3,6 +3,7 @@
 //! acumula bytes por app/día, registra conexiones nuevas, actualiza cuotas, decide el efecto
 //! de cada app (reglas + horario + cuotas + bloqueador) y aplica solo lo que cambió.
 use crate::backend::{self, AppRow, Eff, Job, Snapshot};
+use crate::driver::{self, DlLimit};
 use crate::store::{self, DayStats, HistEntry, Known, KnownApps, Now, Quotas, Rule, Rules, Settings};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -215,6 +216,21 @@ impl Core {
     fn reconcile(&mut self, now: &Now) {
         if self.last_eval.elapsed() < Duration::from_millis(900) { return; }
         self.last_eval = Instant::now();
+        // Bajada real con driver incluido: captura solo si hay límites de
+        // bajada activos y el Limitador está encendido. Sin límites, el
+        // gestor cierra la captura (cero CPU extra). En demo no se captura.
+        if !self.snap.demo {
+            let dl: Vec<DlLimit> = if self.settings.limiter_on {
+                self.rules.values()
+                    .filter(|r| r.enabled && r.dl_kbps > 0 && !r.blocked && store::schedule_active(r, now))
+                    .map(|r| DlLimit { path: r.path.clone(), app: r.app.clone(), kbps: r.dl_kbps })
+                    .collect()
+            } else { Vec::new() };
+            for note in driver::set_limits(dl) {
+                let warn = note.contains("no pude");
+                self.notify(note, warn);
+            }
+        }
         let can = cfg!(not(windows)) || (self.snap.admin && !self.snap.demo);
         if !can || self.jobs.is_none() { return; }
         let jobs = self.jobs.clone().unwrap();
@@ -306,7 +322,7 @@ pub fn start(repaint: impl Fn() + Send + Sync + 'static) {
     });
     backend::spawn_snapshot_thread(move |snap| {
         core().ingest(snap);
-        if EXIT_REQ.load(Ordering::Relaxed) { core().save_all(); std::process::exit(0); }
+        if EXIT_REQ.load(Ordering::Relaxed) { driver::stop(); core().save_all(); std::process::exit(0); }
         repaint();
     });
 }

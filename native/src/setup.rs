@@ -14,6 +14,24 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo-grifo-1024.png"); // con transparencia real, sin cuadrado blanco
 /// Grifo.exe embebido por el workflow (GRIFO_PAYLOAD). Sin él (tests) va vacío.
 const PAYLOAD: &[u8] = include_bytes!(env!("GRIFO_PAYLOAD"));
+/// Driver de bajada WinDivert 2.2.2 oficial (LGPLv3), embebido en el
+/// instalador: al instalar queda junto a Grifo.exe. No hay servicio que
+/// instalar a mano: WinDivert carga el driver solo al abrir la captura
+/// como administrador y lo retira al cerrar Grifo/desinstalar.
+const WINDIVERT_DLL: &[u8] = include_bytes!("../vendor/windivert/WinDivert.dll");
+const WINDIVERT_SYS: &[u8] = include_bytes!("../vendor/windivert/WinDivert64.sys");
+const WINDIVERT_LICENSE: &[u8] = include_bytes!("../vendor/windivert/LICENSE-WinDivert.txt");
+const LEEME_DRIVER: &str = "Grifo — driver de bajada (WinDivert 2.2.2)\r\n\r\n\
+El límite de bajada por aplicación usa WinDivert, un driver firmado de\r\n\
+terceros (licencia LGPLv3, ver LICENSE-WinDivert.txt) que viene junto a\r\n\
+Grifo.exe: WinDivert.dll + WinDivert64.sys. No hay que instalar ningún\r\n\
+servicio a mano: Grifo lo carga solo cuando hay un límite de bajada\r\n\
+activo y corre como administrador, y cierra la captura al pausar el\r\n\
+Limitador, quitar el límite o salir de Grifo. Sin límites de bajada no\r\n\
+se captura nada. Con VPN de adaptador virtual el límite frena dentro\r\n\
+del túnel, por aplicación, sin frenar el resto de la VPN; el\r\n\
+diagnóstico queda en %USERPROFILE%\\.grifo\\driver-vpn.log. Al desinstalar Grifo se\r\n\
+para y se borra el servicio WinDivert y estos archivos.\r\n";
 
 use crate::theme::{self as th, alpha, sp, t};
 
@@ -88,11 +106,128 @@ fn run_quiet_ok(program: &str, args: &[&str]) -> bool {
     quiet(&mut c);
     c.output().map(|o| o.status.success()).unwrap_or(false)
 }
+/// Escribe un archivo junto a Grifo.exe apartando el anterior si está en
+/// uso (driver cargado): renombrar un .sys cargado suele funcionar aunque
+/// borrarlo no. Nunca queda un archivo a medias (temporal + renombrado).
+fn escribir_junto(dir: &std::path::Path, nombre: &str, bytes: &[u8]) -> Result<(), String> {
+    let dst = dir.join(nombre);
+    if std::fs::metadata(&dst).map(|m| m.len() as usize == bytes.len()).unwrap_or(false) {
+        return Ok(()); // ya está el mismo archivo (misma versión del driver)
+    }
+    let tmp = dir.join(format!("{nombre}.new"));
+    std::fs::write(&tmp, bytes).map_err(|e| format!("No pude escribir {nombre}: {e}"))?;
+    let old = dir.join(format!("{nombre}.old"));
+    let _ = std::fs::remove_file(&old);
+    if dst.exists() { let _ = std::fs::rename(&dst, &old); }
+    match std::fs::rename(&tmp, &dst) {
+        Ok(()) => { let _ = std::fs::remove_file(&old); Ok(()) }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            if dst.exists() { Ok(()) } else { Err(format!("No pude dejar {nombre} junto a Grifo.exe: {e}")) }
+        }
+    }
+}
+
+/// ¿El servicio WinDivert apunta a nuestra carpeta? Solo tocamos el
+/// servicio si es el nuestro; si otra app lo usa desde otra ruta, se deja.
+fn servicio_windivert_es_nuestro(dir: &std::path::Path) -> bool {
+    let mut c = std::process::Command::new("sc");
+    c.args(["qc", "WinDivert"]);
+    quiet(&mut c);
+    match c.output() {
+        Ok(out) if out.status.success() => {
+            let texto = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            texto.contains(&dir.to_string_lossy().to_lowercase())
+        }
+        _ => false,
+    }
+}
+
+/// Para (y opcionalmente borra) el servicio WinDivert si es el nuestro.
+/// Tolerante: sin servicio o sin permisos no pasa nada; el borrado de
+/// archivos tiene su propio reintento/renombrado.
+fn parar_servicio_windivert(dir: &std::path::Path, borrar: bool) {
+    #[cfg(windows)]
+    if servicio_windivert_es_nuestro(dir) {
+        run_quiet("sc", &["stop", "WinDivert"]);
+        std::thread::sleep(Duration::from_millis(350));
+        if borrar { run_quiet("sc", &["delete", "WinDivert"]); }
+    }
+    #[cfg(not(windows))]
+    { let _ = (dir, borrar); }
+}
+
+/// Borra un archivo con reintentos; si sigue en uso, lo aparta con
+/// renombrado (.old) para que no quede como driver huérfano con su nombre.
+/// Devuelve true si el nombre original ya no existe.
+fn borrar_con_reintento(path: &std::path::Path) -> bool {
+    for i in 0..5 {
+        if !path.exists() { return true; }
+        if std::fs::remove_file(path).is_ok() { return true; }
+        if i < 4 { std::thread::sleep(Duration::from_millis(300)); }
+    }
+    if let Some(nombre) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
+        let apartado = path.with_file_name(format!("{nombre}.old"));
+        let _ = std::fs::remove_file(&apartado);
+        if std::fs::rename(path, &apartado).is_ok() { return true; }
+    }
+    !path.exists()
+}
+
 fn reg_query_has(key: &str, value: &str) -> bool {
     let mut c = std::process::Command::new("reg");
     c.args(["query", key, "/v", value]);
     quiet(&mut c);
     c.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Tamaño real de la carpeta instalada, en KB (lo que espera Windows en
+/// EstimatedSize). Recursivo, sin seguir enlaces simbólicos. Sin este
+/// valor, «Aplicaciones instaladas» deja el tamaño en blanco: Windows no
+/// pesa la carpeta, lee lo que el instalador declara.
+fn tamano_carpeta_kb(dir: &std::path::Path) -> u64 {
+    fn suma(dir: &std::path::Path, total: &mut u64) {
+        let Ok(entradas) = std::fs::read_dir(dir) else { return };
+        for entrada in entradas.flatten() {
+            let Ok(tipo) = entrada.file_type() else { continue };
+            if tipo.is_dir() {
+                suma(&entrada.path(), total);
+            } else if tipo.is_file() {
+                if let Ok(meta) = entrada.metadata() { *total += meta.len(); }
+            }
+        }
+    }
+    let mut bytes = 0u64;
+    suma(dir, &mut bytes);
+    (bytes.div_ceil(1024)).max(1)
+}
+
+/// Fecha de hoy en formato YYYYMMDD, el que usa InstallDate.
+fn fecha_hoy() -> String {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        let mut st: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        format!("{:04}{:02}{:02}", st.wYear, st.wMonth, st.wDay)
+    }
+    #[cfg(not(windows))]
+    {
+        // Solo para pruebas fuera de Windows: días desde 1970 -> fecha civil.
+        let dias = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 86_400).unwrap_or(0) as i64;
+        let z = dias + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+        format!("{y:04}{m:02}{d:02}")
+    }
 }
 
 
@@ -161,6 +296,14 @@ fn instalar(dir: PathBuf, tx: Tx) {
         std::fs::write(&tmp, payload).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(&old);
+        paso(tx, 0.68, "Instalando el driver de bajada…");
+        // Driver junto a Grifo.exe: DLL + SYS firmados + licencia. Si el
+        // servicio ya cargó nuestro .sys, se para antes de reemplazarlo.
+        parar_servicio_windivert(&dir, false);
+        escribir_junto(&dir, "WinDivert.dll", WINDIVERT_DLL)?;
+        escribir_junto(&dir, "WinDivert64.sys", WINDIVERT_SYS)?;
+        escribir_junto(&dir, "LICENSE-WinDivert.txt", WINDIVERT_LICENSE)?;
+        escribir_junto(&dir, "LEEME-driver.txt", LEEME_DRIVER.as_bytes())?;
         paso(tx, 0.78, "Creando accesos directos…");
         // Desinstalador = copia de este mismo instalador.
         if let Ok(me) = std::env::current_exe() { let _ = std::fs::copy(&me, dir.join("uninstall.exe")); }
@@ -178,9 +321,16 @@ fn instalar(dir: PathBuf, tx: Tx) {
             let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Grifo";
             for (name, val) in [("DisplayName", "Grifo".to_string()), ("InstallLocation", dir.display().to_string()),
                 ("Publisher", "Kevin Vazquez".into()), ("DisplayVersion", VERSION.into()),
-                ("DisplayIcon", exe.display().to_string()), ("UninstallString", dir.join("uninstall.exe").display().to_string())] {
+                ("DisplayIcon", exe.display().to_string()), ("UninstallString", dir.join("uninstall.exe").display().to_string()),
+                ("InstallDate", fecha_hoy())] {
                 run_quiet("reg", &["add", key, "/v", name, "/t", "REG_SZ", "/d", &val, "/f"]);
             }
+            // Tamaño real ya copiado (Grifo.exe + driver + uninstall.exe), en KB:
+            // sin EstimatedSize, Windows deja el espacio en blanco en
+            // «Aplicaciones instaladas». La desinstalación borra la clave
+            // entera, así que no queda rastro de este valor.
+            let kb = tamano_carpeta_kb(&dir).to_string();
+            run_quiet("reg", &["add", key, "/v", "EstimatedSize", "/t", "REG_DWORD", "/d", &kb, "/f"]);
             // Si ya arrancaba con Windows, pasa a tarea elevada: en bandeja
             // como administrador sin UAC en cada inicio de sesión. Si no
             // arrancaba, no se activa nada nuevo.
@@ -203,8 +353,30 @@ fn desinstalar(dir: PathBuf, tx: Tx) {
     #[cfg(windows)]
     { run_quiet("taskkill", &["/IM", "Grifo.exe", "/F"]); }
     std::thread::sleep(Duration::from_millis(400));
+    paso(&tx, 0.45, "Parando el driver de bajada…");
+    // Primero el servicio (si es el nuestro), después los archivos: sin
+    // .sys huérfano cargado apuntando a una carpeta borrada.
+    parar_servicio_windivert(&dir, true);
     paso(&tx, 0.6, "Quitando Grifo…");
     let _ = std::fs::remove_file(dir.join("Grifo.exe"));
+    let mut driver_fuera = true;
+    for nombre in ["WinDivert.dll", "WinDivert64.sys", "LICENSE-WinDivert.txt", "LEEME-driver.txt"] {
+        driver_fuera &= borrar_con_reintento(&dir.join(nombre));
+    }
+    if !driver_fuera {
+        paso(&tx, 0.8, "El driver sigue en uso: se terminará de borrar al reiniciar…");
+    }
+    // Copia extraída del portable (%LOCALAPPDATA%\Grifo\driver-2.2.2).
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let extraida = PathBuf::from(local).join("Grifo").join("driver-2.2.2");
+        if extraida != dir {
+            parar_servicio_windivert(&extraida, true);
+            for nombre in ["WinDivert.dll", "WinDivert64.sys", "LICENSE-WinDivert.txt"] {
+                borrar_con_reintento(&extraida.join(nombre));
+            }
+            let _ = std::fs::remove_dir(&extraida);
+        }
+    }
     #[cfg(windows)]
     {
         let ps = "$d=[Environment]::GetFolderPath('Desktop');Remove-Item \"$d\\Grifo.lnk\" -Force -ErrorAction SilentlyContinue;\
@@ -215,7 +387,7 @@ fn desinstalar(dir: PathBuf, tx: Tx) {
         run_quiet("schtasks", &["/Delete", "/TN", "Grifo", "/F"]);
         // Borrarse a sí mismo al salir (uninstall.exe vive en la carpeta).
         if let Ok(me) = std::env::current_exe() {
-            let cmd = format!("timeout /t 2 /nobreak >nul & del /q \"{}\" & rmdir \"{}\"", me.display(), dir.display());
+            let cmd = format!("timeout /t 2 /nobreak >nul & del /q \"{0}\" \"{1}\\WinDivert.dll\" \"{1}\\WinDivert64.sys\" \"{1}\\WinDivert64.sys.old\" \"{1}\\WinDivert.dll.old\" \"{1}\\LICENSE-WinDivert.txt\" \"{1}\\LEEME-driver.txt\" & rmdir \"{1}\"", me.display(), dir.display());
             let mut c = std::process::Command::new("cmd"); c.args(["/C", &cmd]); quiet(&mut c); let _ = c.spawn();
         }
     }
@@ -471,6 +643,8 @@ impl Setup {
             p.text(pos2(cx, sheet.bottom() - 24.0), Align2::CENTER_CENTER,
                 format!("Versión {VERSION} · Gratis · Sin telemetría"), th::font(th::XS), tk.faint);
         });
+        // Línea alrededor de la ventana, encima de todo, como el programa.
+        th::paint_window_border(ctx);
 
         // Captura real del render para auditoría (solo con --shot).
         if let Some(path) = &self.shot {
@@ -542,6 +716,26 @@ pub fn run() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Grifo", options, Box::new(|_cc| Ok(Box::new(app))))
+}
+
+#[cfg(test)]
+mod pruebas_registro {
+    use super::*;
+    #[test]
+    fn tamano_real_en_kb_y_fecha() {
+        let dir = std::env::temp_dir().join(format!("grifo-test-{}", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("Grifo.exe"), vec![0u8; 5_800_000]).unwrap();
+        std::fs::write(sub.join("extra.bin"), vec![0u8; 2_048]).unwrap();
+        // (5.800.000 + 2.048) bytes -> KB redondeado hacia arriba.
+        assert_eq!(tamano_carpeta_kb(&dir), (5_802_048u64).div_ceil(1024));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = fecha_hoy();
+        assert_eq!(f.len(), 8);
+        assert!(f.chars().all(|c| c.is_ascii_digit()));
+        assert!(f.starts_with("20"));
+    }
 }
 
 // Render sin GPU de los tres estados (auditoría visual):

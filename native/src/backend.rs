@@ -1,6 +1,7 @@
 //! Backend de Windows: instantánea de conexiones/procesos con PowerShell (cada 1,5 s, en hilo aparte),
 //! bytes por proceso con ETW (Microsoft-Windows-Kernel-Network), límite de subida y prioridad (DSCP)
-//! con QoS, y bloqueo con el Firewall de Windows. La bajada por app no se puede limitar con QoS.
+//! con QoS, bloqueo con el Firewall de Windows y bajada real con el driver
+//! WinDivert incluido (módulo driver).
 use serde_json::Value;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
@@ -10,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.10";
+pub const VERSION: &str = "1.3.13";
 pub const UPDATE_REPO: &str = "kxxqva/grifo";
 
 #[derive(Clone, Default, Debug)]

@@ -23,12 +23,22 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
   cerrar a la bandeja (icono con velocidad en vivo), comprobar actualizaciones.
 - **Paleta de comandos** (Ctrl+K) para saltar a secciones, apps y acciones.
 - **Ayuda y errores**: reportar un error o sugerir una mejora directo en GitHub.
+- Ventana con **borde fino** para no perderse sobre fondos parecidos y tamaño
+  visible en «Aplicaciones instaladas» de Windows. Instala encima conservando
+  ajustes y reglas; el desinstalador quita también el driver, sin dejar rastro.
 
 ## Límites reales (honestidad)
 - Subida por app: real, con QoS de Windows (pide administrador).
 - Bloqueo entrada/salida: real, con el firewall de Windows (administrador).
-- Bajada por app: Windows QoS no regula la entrada; la regla se guarda y se
-  marca, pero no se aplica sin un driver propio.
+- Bajada por app: real, con el driver WinDivert 2.2.2 incluido junto al
+  programa (LGPLv3, firmado). Solo captura si hay un límite de bajada
+  activo y Grifo corre como administrador; sin límites, cero captura.
+  Con VPN de adaptador virtual (WireGuard, Lightway sin Turbo, OpenVPN…)
+  frena dentro del túnel, por aplicación, sin frenar el resto de la VPN y
+  sin frenar dos veces. Probado con ExpressVPN puesta (84 MB, CPU baja).
+  ExpressVPN Lightway Turbo no crea adaptador virtual y puede no mapear
+  por app: usa WireGuard o Lightway sin Turbo. Diagnóstico en
+  `~/.grifo/driver-vpn.log`.
 
 ## Donar / Donate
 USDT (BEP20 / BNB Smart Chain): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
@@ -36,8 +46,9 @@ USDT (BEP20 / BNB Smart Chain): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
 ## English
 Free, open-source per-application bandwidth control for Windows. Native Rust
 (egui, GPU, no WebView), no telemetry, everything local. Upload limits via
-Windows QoS and blocking via Windows Firewall (admin required); download
-limits per app are stored but cannot be enforced by QoS. Donations (USDT
+Windows QoS, blocking via Windows Firewall and real per-app download
+limits via the bundled signed WinDivert driver (LGPLv3, admin required;
+capture only while a download limit is active). Donations (USDT
 BEP20): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
 
 MIT License. El diseño está portado de [Glint](https://github.com/shadijhade/glint)

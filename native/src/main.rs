@@ -6,6 +6,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 mod backend;
 mod core;
+mod driver;
 mod icons;
 mod kit;
 mod pages;
@@ -539,6 +540,8 @@ impl Grifo {
         self.toasts(ctx);
         self.dialogs(ctx);
         self.palette_ui(ctx);
+        // Línea alrededor de la ventana, encima de todo.
+        th::paint_window_border(ctx);
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -943,7 +946,7 @@ impl eframe::App for Grifo {
         th::apply_mac_corners(frame, ctx);
         self.frame(ctx);
     }
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { core().save_all(); }
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { crate::driver::stop(); core().save_all(); }
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { t().chrome.to_normalized_gamma_f32() }
 }
 
