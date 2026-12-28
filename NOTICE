@@ -35,3 +35,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Fuente: Segoe UI se lee de la carpeta de fuentes de Windows en tiempo de ejecución; no se distribuye con Grifo.
+Fuente china: subset de Noto Sans SC (© Adobe, SIL Open Font License 1.1,
+ver assets/OFL-NotoSansSC.txt) embebido para pintar 中文 sin depender de
+las fuentes instaladas en Windows.

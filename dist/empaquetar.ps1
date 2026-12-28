@@ -6,7 +6,7 @@
 # GRIFO_PAYLOAD apuntando a ese portable.
 $ErrorActionPreference = 'Stop'
 
-$version = '1.3.14'
+$version = '1.3.15'
 if (Test-Path 'native/Cargo.toml') {
   $m = Select-String -Path 'native/Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
   if ($m) { $version = $m.Matches[0].Groups[1].Value }

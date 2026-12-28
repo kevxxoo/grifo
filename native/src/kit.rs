@@ -1,18 +1,19 @@
 //! Controles de Grifo con el aspecto de glint-kit (MIT): botones, chips, interruptor, segmentado,
 //! campos, tarjetas de ajustes, filas, menús, diálogos, estados vacíos y gráficas.
+use crate::i18n::{tr, tr_dyn};
 use crate::icons::{self, Icon};
 use crate::theme::{self as th, alpha, sp, t};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Rect, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2};
 
 pub fn label(ui: &mut Ui, s: impl Into<String>, size: f32, color: Color32) -> Response {
-    ui.add(egui::Label::new(RichText::new(s.into()).size(size).color(color)).selectable(false))
+    ui.add(egui::Label::new(RichText::new(tr_dyn(&s.into())).size(size).color(color)).selectable(false))
 }
 pub fn semi(ui: &mut Ui, s: impl Into<String>, size: f32, color: Color32) -> Response {
-    ui.add(egui::Label::new(RichText::new(s.into()).size(size).color(color).family(th::semi_family())).selectable(false))
+    ui.add(egui::Label::new(RichText::new(tr_dyn(&s.into())).size(size).color(color).family(th::semi_family())).selectable(false))
 }
 pub fn muted(ui: &mut Ui, s: impl Into<String>) -> Response { label(ui, s, th::XS, t().muted_fg) }
 pub fn wrap_muted(ui: &mut Ui, s: impl Into<String>) -> Response {
-    ui.add(egui::Label::new(RichText::new(s.into()).size(th::XS).color(t().muted_fg)).wrap().selectable(false))
+    ui.add(egui::Label::new(RichText::new(tr_dyn(&s.into())).size(th::XS).color(t().muted_fg)).wrap().selectable(false))
 }
 
 /// Relleno de hover/pulsado animado con los tiempos de Glint (entra 70 ms, sale 160 ms).
@@ -28,6 +29,8 @@ pub fn hover_fill(ui: &Ui, resp: &Response, id: Id, rounding: f32, base: Color32
 pub enum Btn { Primary, Secondary, Ghost, Danger }
 
 pub fn button(ui: &mut Ui, kind: Btn, ic: Option<Icon>, text: &str) -> Response {
+    let text_owned = tr_dyn(text);
+    let text = text_owned.as_str();
     let tk = t();
     let font = th::font(th::SM);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE);
@@ -63,14 +66,14 @@ pub fn icon_button(ui: &mut Ui, ic: Icon, tip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
     hover_fill(ui, &resp, resp.id, th::RADIUS, Color32::TRANSPARENT);
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(16.0)), ic, if ui.is_enabled() { t().foreground } else { t().faint });
-    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    if tip.is_empty() { resp } else { resp.on_hover_text(tr_dyn(tip)) }
 }
 
 /// Chip de filtro (las "píldoras" de cabecera de Glint: punto de color, nombre y cuenta).
 pub fn chip(ui: &mut Ui, text: &str, selected: bool, dot: Option<Color32>, count: Option<usize>) -> Response {
     let tk = t();
     let font = th::font(th::XS + 0.5);
-    let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), tk.foreground);
+    let g = ui.painter().layout_no_wrap(tr_dyn(text), font.clone(), tk.foreground);
     let cg = count.map(|c| ui.painter().layout_no_wrap(c.to_string(), font.clone(), tk.muted_fg));
     let w = sp(3.0) * 2.0 + g.size().x + if dot.is_some() { 14.0 } else { 0.0 } + cg.as_ref().map(|c| c.size().x + 6.0).unwrap_or(0.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
@@ -105,7 +108,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
 pub fn segmented(ui: &mut Ui, value: &mut usize, options: &[&str]) -> bool {
     let tk = t();
     let font = th::font(th::XS + 0.5);
-    let widths: Vec<f32> = options.iter().map(|o| ui.painter().layout_no_wrap(o.to_string(), font.clone(), tk.foreground).size().x + sp(3.0) * 2.0).collect();
+    let widths: Vec<f32> = options.iter().map(|o| ui.painter().layout_no_wrap(tr(o).to_string(), font.clone(), tk.foreground).size().x + sp(3.0) * 2.0).collect();
     let total: f32 = widths.iter().sum::<f32>() + 6.0;
     let (rect, _) = ui.allocate_exact_size(vec2(total, th::CONTROL_H), Sense::hover());
     ui.painter().rect_filled(rect, th::RADIUS_FIELD, tk.muted);
@@ -125,7 +128,7 @@ pub fn segmented(ui: &mut Ui, value: &mut usize, options: &[&str]) -> bool {
         let resp = ui.interact(r, id.with(i), Sense::click());
         if resp.clicked() && *value != i { *value = i; changed = true; }
         if resp.hovered() && *value != i { ui.painter().rect_filled(r, th::RADIUS, tk.hover); }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *o, font.clone(), if *value == i { tk.foreground } else { tk.muted_fg });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr(o), font.clone(), if *value == i { tk.foreground } else { tk.muted_fg });
         x += widths[i];
     }
     changed
@@ -143,7 +146,7 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, ic: Option<
         ui.set_height(th::CONTROL_H - 2.0);
         ui.horizontal_centered(|ui| {
             if let Some(ic) = ic { icons::icon(ui, ic, 14.0, tk.muted_fg); }
-            let te = egui::TextEdit::singleline(text).id(id.with("te")).frame(false).hint_text(RichText::new(hint).color(tk.faint))
+            let te = egui::TextEdit::singleline(text).id(id.with("te")).frame(false).hint_text(RichText::new(tr(hint)).color(tk.faint))
                 .font(th::font(th::SM)).desired_width(ui.available_width()).margin(egui::Margin::symmetric(0.0, 4.0));
             ui.add(te)
         }).inner
@@ -261,7 +264,7 @@ pub fn empty_state(ui: &mut Ui, ic: Icon, title: &str, body: &str, action: Optio
         ui.add_space(sp(3.0));
         semi(ui, title, th::SM + 1.0, tk.foreground);
         ui.add_space(sp(1.0));
-        ui.add(egui::Label::new(RichText::new(body).size(th::XS + 0.5).color(tk.muted_fg)).wrap().halign(egui::Align::Center));
+        ui.add(egui::Label::new(RichText::new(tr_dyn(body)).size(th::XS + 0.5).color(tk.muted_fg)).wrap().halign(egui::Align::Center));
         if let Some(a) = action { ui.add_space(sp(3.0)); clicked = button(ui, Btn::Secondary, Some(Icon::Plus), a).clicked(); }
         ui.add_space(sp(10.0));
     });
@@ -270,7 +273,7 @@ pub fn empty_state(ui: &mut Ui, ic: Icon, title: &str, body: &str, action: Optio
 
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let font = th::font(th::XXS);
-    let g = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let g = ui.painter().layout_no_wrap(tr_dyn(text), font, color);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + sp(3.0), 18.0), Sense::hover());
     ui.painter().rect_filled(r, th::PILL, alpha(color, 0.14));
     ui.painter().galley(pos2(r.left() + sp(1.5), r.center().y - g.size().y / 2.0), g, color);
@@ -292,8 +295,8 @@ pub fn menu_item(ui: &mut Ui, ic: Option<Icon>, text: &str, hint: &str, danger: 
     hover_fill(ui, &resp, resp.id, th::RADIUS, Color32::TRANSPARENT);
     let fg = if danger { tk.destructive } else { tk.foreground };
     if let Some(ic) = ic { icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0)), ic, if danger { tk.destructive } else { tk.muted_fg }); }
-    ui.painter().text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, text, th::font(th::SM), fg);
-    if !hint.is_empty() { ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, hint, th::font(th::XS), tk.muted_fg); }
+    ui.painter().text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, tr(text), th::font(th::SM), fg);
+    if !hint.is_empty() { ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, tr(hint), th::font(th::XS), tk.muted_fg); }
     resp
 }
 pub fn menu_heading(ui: &mut Ui, text: &str) {
@@ -355,7 +358,7 @@ pub fn area_chart(ui: &mut Ui, height: f32, data: &[(u64, u64)], units: usize, e
     let tk = t();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     grid_lines(ui, rect, 4);
-    if data.len() < 2 { ui.painter().text(rect.center(), Align2::CENTER_CENTER, empty, th::font(th::XS), tk.muted_fg); return; }
+    if data.len() < 2 { ui.painter().text(rect.center(), Align2::CENTER_CENTER, tr(empty), th::font(th::XS), tk.muted_fg); return; }
     let maxv = data.iter().map(|d| d.0.max(d.1)).max().unwrap_or(1024).max(1024);
     let max = maxv as f32 * 1.15;
     let pt = |i: usize, v: u64| pos2(rect.left() + i as f32 / (data.len() - 1) as f32 * rect.width(), rect.bottom() - 2.0 - (v as f32 / max) * (rect.height() - 8.0));
@@ -379,7 +382,7 @@ pub fn area_chart(ui: &mut Ui, height: f32, data: &[(u64, u64)], units: usize, e
         let i = (((p.x - rect.left()) / rect.width()) * (data.len() - 1) as f32).round().clamp(0.0, (data.len() - 1) as f32) as usize;
         let x = pt(i, 0).x;
         ui.painter().line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0_f32, tk.input));
-        resp.on_hover_text(format!("Bajada {}   Subida {}", crate::backend::fmt_speed(data[i].0, units), crate::backend::fmt_speed(data[i].1, units)));
+        resp.on_hover_text(tr_dyn(&format!("Bajada {}   Subida {}", crate::backend::fmt_speed(data[i].0, units), crate::backend::fmt_speed(data[i].1, units))));
     }
 }
 /// Barras apiladas bajada/subida con etiquetas debajo.
@@ -409,7 +412,7 @@ pub fn bar_chart(ui: &mut Ui, height: f32, values: &[[u64; 2]], labels: &[String
     }
     if let Some(i) = hovered {
         let v = values[i];
-        resp.on_hover_text(format!("{}\nBajada {}   Subida {}", labels.get(i).cloned().unwrap_or_default(), crate::backend::fmt_bytes(v[0]), crate::backend::fmt_bytes(v[1])));
+        resp.on_hover_text(tr_dyn(&format!("{}\nBajada {}   Subida {}", labels.get(i).cloned().unwrap_or_default(), crate::backend::fmt_bytes(v[0]), crate::backend::fmt_bytes(v[1]))));
     }
 }
 /// Barra de progreso fina (cuotas).
@@ -443,7 +446,7 @@ pub fn table_header(ui: &mut Ui, cols: &[(&str, f32)]) {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (name, w) in cols {
             let (r, _) = ui.allocate_exact_size(vec2(*w, 28.0), Sense::hover());
-            ui.painter().text(pos2(r.left() + sp(2.0), r.center().y), Align2::LEFT_CENTER, *name, th::font(th::XS), tk.muted_fg);
+            ui.painter().text(pos2(r.left() + sp(2.0), r.center().y), Align2::LEFT_CENTER, tr(name), th::font(th::XS), tk.muted_fg);
         }
     });
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -467,7 +470,7 @@ pub fn sortable_table_header(ui: &mut Ui, cols: &[(&str, f32)], active: Option<(
                 ui.painter().rect_filled(r.shrink2(vec2(1.0, 3.0)), th::RADIUS_SM, tk.hover);
             }
             let color = if is_active { tk.primary } else if resp.hovered() { tk.foreground } else { tk.muted_fg };
-            let g = ui.painter().layout_no_wrap(name.to_string(), th::font(th::XS), color);
+            let g = ui.painter().layout_no_wrap(tr(name).to_string(), th::font(th::XS), color);
             let tx = r.left() + sp(2.0);
             ui.painter().galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), color);
             // Flecha pintada (no glifo): dirección en la activa, pista tenue al pasar el ratón.
@@ -483,7 +486,7 @@ pub fn sortable_table_header(ui: &mut Ui, cols: &[(&str, f32)], active: Option<(
                 if active.unwrap().1 { format!("Ordenado por {name}, de menor a mayor · toca para invertir, otra vez para el orden de siempre") }
                 else { format!("Ordenado por {name}, de mayor a menor · toca para invertir, otra vez para el orden de siempre") }
             } else { format!("Ordenar por {name}") };
-            if resp.on_hover_text(tip).clicked() { clicked = Some(i); }
+            if resp.on_hover_text(tr_dyn(&tip)).clicked() { clicked = Some(i); }
         }
     });
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -510,7 +513,7 @@ pub fn table_row(ui: &mut Ui, id: Id, widths: &[f32], selected: bool, mut cells:
     resp
 }
 pub fn cell_text(ui: &Ui, r: Rect, s: &str, color: Color32) {
-    let g = ui.painter().layout(s.to_string(), th::font(th::SM - 0.5), color, f32::INFINITY);
+    let g = ui.painter().layout(tr_dyn(s), th::font(th::SM - 0.5), color, f32::INFINITY);
     let clip = ui.painter().with_clip_rect(r);
     clip.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, color);
 }

@@ -539,7 +539,7 @@ impl Setup {
                 p.image(l.id(), lr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             p.text(pos2(bar.left() + sp(3.5) + 24.0 + sp(2.5), bar.center().y - 7.0), Align2::LEFT_CENTER, "Grifo", th::semi(th::SM), tk.foreground);
-            p.text(pos2(bar.left() + sp(3.5) + 24.0 + sp(2.5), bar.center().y + 8.0), Align2::LEFT_CENTER, "Control de tráfico", th::font(th::XXS), tk.muted_fg);
+            p.text(pos2(bar.left() + sp(3.5) + 24.0 + sp(2.5), bar.center().y + 8.0), Align2::LEFT_CENTER, crate::i18n::tr("Control de tráfico"), th::font(th::XXS), tk.muted_fg);
             let group = Rect::from_min_max(pos2(bar.right() - sp(2.0) - 34.0 * 2.0, bar.top()), pos2(bar.right(), bar.bottom()));
             let group_hover = ui.rect_contains_pointer(group);
             for (i, own) in [Color32::from_rgb(0xfe, 0xbc, 0x2e), Color32::from_rgb(0xff, 0x5f, 0x57)].iter().enumerate() {
@@ -619,7 +619,7 @@ impl Setup {
                 Estado::Desinstalado => ("Grifo desinstalado", "Gracias por probarlo".into()),
             };
             let text_center = |y: f32, text: &str, font: egui::FontId, color: Color32, max_w: f32| {
-                let g = p.layout(text.to_string(), font, color, max_w);
+                let g = p.layout(crate::i18n::tr_dyn(text), font, color, max_w);
                 p.galley(pos2(cx - g.size().x / 2.0, y - g.size().y / 2.0), g, color);
             };
             text_center(sheet.top() + 164.0 + dy, titulo, th::semi(26.0), tk.foreground, sheet.width() - 48.0);
@@ -632,14 +632,14 @@ impl Setup {
                 } else {
                     ["Instala encima", "Conserva ajustes", "Sin telemetría"]
                 };
-                let widths: Vec<f32> = labels.iter().map(|l| p.layout_no_wrap(l.to_string(), th::font(th::XS), tk.muted_fg).size().x + 30.0).collect();
+                let widths: Vec<f32> = labels.iter().map(|l| p.layout_no_wrap(crate::i18n::tr(l).to_string(), th::font(th::XS), tk.muted_fg).size().x + 30.0).collect();
                 let total: f32 = widths.iter().sum::<f32>() + 16.0;
                 let mut x = cx - total / 2.0;
                 for (label, w) in labels.iter().zip(widths.iter()) {
                     let chip = Rect::from_min_size(pos2(x, sheet.top() + 208.0 + dy), vec2(*w, 26.0));
                     p.rect(chip, th::PILL, alpha(tk.muted, 0.75), Stroke::new(1.0_f32, tk.border));
                     p.circle_filled(pos2(chip.left() + 13.0, chip.center().y), 3.0, tk.primary);
-                    p.text(pos2(chip.left() + 21.0, chip.center().y), Align2::LEFT_CENTER, *label, th::font(th::XS), tk.muted_fg);
+                    p.text(pos2(chip.left() + 21.0, chip.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), th::font(th::XS), tk.muted_fg);
                     x += w + 8.0;
                 }
             }
@@ -661,7 +661,7 @@ impl Setup {
             let detalle = if detalle.chars().count() > 56 {
                 format!("{}…", detalle.chars().take(55).collect::<String>())
             } else { detalle };
-            p.text(pos2(card.left() + 16.0, card.top() + 22.0), Align2::LEFT_CENTER, detalle, th::font(th::XS), tk.muted_fg);
+            p.text(pos2(card.left() + 16.0, card.top() + 22.0), Align2::LEFT_CENTER, crate::i18n::tr_dyn(&detalle), th::font(th::XS), tk.muted_fg);
             p.text(pos2(card.right() - 16.0, card.top() + 22.0), Align2::RIGHT_CENTER,
                 format!("{} %", (self.progreso * 100.0).round() as i32), th::semi(th::XS), tk.foreground);
             let track = Rect::from_min_max(pos2(card.left() + 16.0, card.top() + 44.0), pos2(card.right() - 16.0, card.top() + 51.0));
@@ -708,7 +708,7 @@ impl Setup {
                 Estado::Desinstalado => "Cerrar",
             };
             p.text(pos2(btn.center().x, btn.center().y + if pressed { 1.0 } else { 0.0 }),
-                Align2::CENTER_CENTER, etiqueta, th::semi(14.5), tk.primary_fg);
+                Align2::CENTER_CENTER, crate::i18n::tr(etiqueta), th::semi(14.5), tk.primary_fg);
             if resp.clicked() && activo && !self.preview {
                 match self.estado {
                     Estado::Listo | Estado::Error | Estado::Desinstalar => { self.progreso = 0.0; self.objetivo = 0.0; self.arrancar(); }
@@ -725,7 +725,7 @@ impl Setup {
                 }
             }
             p.text(pos2(cx, sheet.bottom() - 24.0), Align2::CENTER_CENTER,
-                format!("Versión {VERSION} · Gratis · Sin telemetría"), th::font(th::XS), tk.faint);
+                crate::i18n::tr_dyn(&format!("Versión {VERSION} · Gratis · Sin telemetría")), th::font(th::XS), tk.faint);
         });
         // Línea alrededor de la ventana, encima de todo, como el programa.
         th::paint_window_border(ctx);
@@ -769,6 +769,17 @@ pub fn should_run() -> bool {
 }
 
 pub fn run() -> eframe::Result {
+    // Idioma del instalador: el guardado en ajustes o, en la primera
+    // instalación, el de Windows (Español de respaldo).
+    {
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let p = home.join(".grifo").join("settings.json");
+        let lang = std::fs::read_to_string(&p).ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v.get("lang").and_then(|l| l.as_u64()).map(|l| l as usize))
+            .unwrap_or_else(|| if p.exists() { 0 } else { crate::i18n::detect_system_lang() });
+        crate::i18n::set_lang(lang);
+    }
     let args: Vec<String> = std::env::args().collect();
     let exe_name = std::env::current_exe().ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();

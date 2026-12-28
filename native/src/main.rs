@@ -7,6 +7,7 @@
 mod backend;
 mod core;
 mod driver;
+mod i18n;
 mod icons;
 mod kit;
 mod pages;
@@ -115,6 +116,7 @@ pub struct Grifo {
 impl Grifo {
     pub fn new() -> Self {
         let settings = core().settings.clone();
+    i18n::set_lang(settings.lang);
         Self { page: Page::Actividad, back: Vec::new(), fwd: Vec::new(), page_since: Instant::now(),
             settings, snap: Snapshot::default(), rules: Rules::new(), quotas: Quotas::new(), known: KnownApps::new(), today: DayStats::default(),
             ring: Vec::new(), app_ring: Vec::new(), notices: Vec::new(), pending: Vec::new(),
@@ -677,7 +679,7 @@ impl Grifo {
                 let logo_r = Rect::from_min_size(pos2(head.left() + sp(1.5), head.center().y - 12.0), Vec2::splat(24.0));
                 if let Some(l) = &self.logo { ui.painter().image(l.id(), logo_r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
                 ui.painter().text(pos2(logo_r.right() + sp(2.5), head.center().y - 7.0), Align2::LEFT_CENTER, "Grifo", th::semi(th::SM), tk.foreground);
-                ui.painter().text(pos2(logo_r.right() + sp(2.5), head.center().y + 8.0), Align2::LEFT_CENTER, "Control de tráfico", th::font(th::XXS), tk.muted_fg);
+                ui.painter().text(pos2(logo_r.right() + sp(2.5), head.center().y + 8.0), Align2::LEFT_CENTER, i18n::tr("Control de tráfico"), th::font(th::XXS), tk.muted_fg);
                 ui.add_space(sp(2.0));
                 let groups: [(&str, &[Page]); 3] = [("Tráfico", &[Page::Actividad, Page::Filtros, Page::Aplicaciones, Page::Redes]),
                     ("Control", &[Page::Reglas, Page::Bloqueador, Page::Prioridades, Page::Cuotas]), ("Registro", &[Page::Estadisticas, Page::Historial])];
@@ -717,7 +719,7 @@ impl Grifo {
         let base = if sel { tk.current } else { Color32::TRANSPARENT };
         kit::hover_fill(ui, &resp, resp.id, th::RADIUS, base);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + sp(2.0) + 8.0, rect.center().y), Vec2::splat(16.0)), p.icon(), if sel { tk.primary } else { tk.muted_fg });
-        ui.painter().text(pos2(rect.left() + sp(2.0) + 16.0 + sp(2.5), rect.center().y), Align2::LEFT_CENTER, p.title(), if sel { th::semi(th::SM) } else { th::font(th::SM) }, tk.foreground);
+        ui.painter().text(pos2(rect.left() + sp(2.0) + 16.0 + sp(2.5), rect.center().y), Align2::LEFT_CENTER, i18n::tr(p.title()), if sel { th::semi(th::SM) } else { th::font(th::SM) }, tk.foreground);
         if !badge.is_empty() {
             let warn = p == Page::Bloqueador || p == Page::Actualizaciones;
             if warn {
@@ -729,7 +731,7 @@ impl Grifo {
                 ui.painter().text(pos2(rect.right() - sp(2.0), rect.center().y), Align2::RIGHT_CENTER, badge, th::font(th::XS), tk.faint);
             }
         }
-        let resp = if p.shortcut().is_empty() { resp } else { resp.on_hover_text(format!("{}  ·  {}", p.title(), p.shortcut())) };
+        let resp = if p.shortcut().is_empty() { resp } else { resp.on_hover_text(format!("{}  ·  {}", i18n::tr(p.title()), p.shortcut())) };
         if resp.clicked() { self.go(p); }
     }
     fn rail_meter(&mut self, ui: &mut egui::Ui) {
@@ -803,7 +805,7 @@ impl Grifo {
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 6.0, ar.center().y), Vec2::splat(12.0)), Icon::ChevronRight, tk.faint);
                 x += 12.0 + sp(2.0);
             }
-            let g = ui.painter().layout_no_wrap(c.clone(), if *last { th::semi(th::SM) } else { th::font(th::SM) }, if *last { tk.foreground } else { tk.muted_fg });
+            let g = ui.painter().layout_no_wrap(i18n::tr_dyn(c), if *last { th::semi(th::SM) } else { th::font(th::SM) }, if *last { tk.foreground } else { tk.muted_fg });
             let cr = Rect::from_min_size(pos2(x - 4.0, ar.top() + 4.0), vec2(g.size().x + 8.0, ar.height() - 8.0));
             let cresp = ui.interact(cr, ui.id().with(("crumb", i)), Sense::click());
             if cresp.hovered() && !*last { ui.painter().rect_filled(cr, th::RADIUS_SM, tk.hover); }
@@ -885,7 +887,7 @@ impl Grifo {
                     ui.set_width(w - sp(6.0));
                     ui.horizontal(|ui| {
                         icons::icon(ui, if n.warn { Icon::Warning } else { Icon::Info }, 16.0, if n.warn { tk.warning } else { tk.primary });
-                        ui.add(egui::Label::new(egui::RichText::new(&n.text).size(th::XS + 0.5).color(tk.foreground)).wrap());
+                        ui.add(egui::Label::new(egui::RichText::new(i18n::tr_dyn(&n.text)).size(th::XS + 0.5).color(tk.foreground)).wrap());
                     });
                 });
                 let shapes: Vec<egui::Shape> = th::floating().iter().map(|s| egui::Shape::Rect(s.as_shape(r.response.rect, egui::Rounding::same(th::RADIUS_FLOAT)))).collect();
@@ -966,7 +968,7 @@ impl Grifo {
                     icons::icon(ui, Icon::Search, 20.0, tk.muted_fg);
                     ui.add_space(sp(2.0));
                     let te = ui.add(egui::TextEdit::singleline(&mut st.query).id(egui::Id::new("palette-q")).frame(false).font(th::font(18.0))
-                        .hint_text(egui::RichText::new("Busca una sección, una app o una acción").color(tk.faint)).desired_width(ui.available_width() - 56.0));
+                        .hint_text(egui::RichText::new(i18n::tr("Busca una sección, una app o una acción")).color(tk.faint)).desired_width(ui.available_width() - 56.0));
                     te.request_focus();
                     if te.changed() { st.sel = 0; }
                     kit::kbd(ui, "Esc");
@@ -996,7 +998,7 @@ impl Grifo {
                         }
                         let g = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0), g, tk.foreground);
-                        if !hint.is_empty() { ui.painter().text(pos2(rect.right() - sp(3.0), rect.center().y), Align2::RIGHT_CENTER, hint, th::font(th::XS), tk.muted_fg); }
+                        if !hint.is_empty() { ui.painter().text(pos2(rect.right() - sp(3.0), rect.center().y), Align2::RIGHT_CENTER, i18n::tr(hint), th::font(th::XS), tk.muted_fg); }
                         if rresp.clicked() { chosen = Some(act.clone()); }
                     }
                 });
@@ -1081,6 +1083,7 @@ fn main() -> eframe::Result {
     let tray_start = std::env::args().any(|a| a == "--tray");
     if !system::single_instance() { return Ok(()); }
     let settings = core().settings.clone();
+    i18n::set_lang(settings.lang);
     th::set_windows_accent(system::windows_accent());
     core::start(|| { if crate::backend::UI_VISIBLE.load(Ordering::Relaxed) { if let Some(c) = CTX.get() { c.request_repaint(); } } });
     system::spawn_tray();

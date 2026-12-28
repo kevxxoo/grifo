@@ -86,11 +86,11 @@ impl Grifo {
                 let n = self.snap.apps.iter().filter(|a| self.matches_filter(a, f)).count();
                 if kit::chip(ui, &f.name, self.filter == i + 5, Some(th::ACCENTS[(i + 2) % th::ACCENTS.len()].1).map(|c| Color32::from_rgb(c.0, c.1, c.2)), Some(n)).clicked() { self.filter = i + 5; }
             }
-            if kit::chip(ui, "+ Filtro", false, None, None).on_hover_text("Crear un filtro guardado").clicked() { self.dialog = Some(Dialog::Filter(Filter::default(), None)); }
+            if kit::chip(ui, "+ Filtro", false, None, None).on_hover_text(crate::i18n::tr("Crear un filtro guardado")).clicked() { self.dialog = Some(Dialog::Filter(Filter::default(), None)); }
             if let Some(col) = self.sort_col.clone() {
                 let dir = match (col.as_str(), self.sort_asc) { ("Aplicación", true) => "A a Z", ("Aplicación", false) => "Z a A", (_, true) => "menor primero", (_, false) => "mayor primero" };
                 let txt = format!("Orden: {} ({}) · quitar", col, dir);
-                if kit::chip(ui, &txt, true, Some(tk.primary), None).on_hover_text("Quitar el orden y volver al de siempre (con conexión primero)").clicked() { self.sort_col = None; }
+                if kit::chip(ui, &txt, true, Some(tk.primary), None).on_hover_text(crate::i18n::tr("Quitar el orden y volver al de siempre (con conexión primero)")).clicked() { self.sort_col = None; }
             }
         });
         ui.add_space(sp(2.0));
@@ -264,7 +264,7 @@ impl Grifo {
                             let cresp = ui.interact(cr, id.with("exp"), Sense::click());
                             if cresp.hovered() { ui.painter().rect_filled(cr, th::RADIUS_SM, tk.hover); }
                             icons::paint(ui.painter(), cr.shrink(4.0), if open { Icon::ChevronDown } else { Icon::ChevronRight }, if a.conns > 0 { tk.muted_fg } else { tk.faint });
-                            if cresp.on_hover_text(if open { "Ocultar conexiones" } else { "Ver conexiones" }).clicked() { cell_clicks.push(4); }
+                            if cresp.on_hover_text(crate::i18n::tr(if open { "Ocultar conexiones" } else { "Ver conexiones" })).clicked() { cell_clicks.push(4); }
                             let ir = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), Vec2::splat(20.0));
                             paint_icon(ui, ir, &a.name, t_icon);
                             let tr = Rect::from_min_max(pos2(ir.right() + sp(2.5), r.top()), r.max);
@@ -272,7 +272,7 @@ impl Grifo {
                             // «ExpressVPN (WireGuard)  wgservice»,
                             // «Windows Update  svchost · wuauserv, BITS».
                             let main_col = if blocked { tk.faint } else { tk.foreground };
-                            let g = ui.painter().layout(a.name.clone(), th::font(th::SM - 0.5), main_col, f32::INFINITY);
+                            let g = ui.painter().layout(crate::i18n::tr_dyn(&a.name), th::font(th::SM - 0.5), main_col, f32::INFINITY);
                             let clip = ui.painter().with_clip_rect(tr);
                             clip.galley(pos2(tr.left(), tr.center().y - g.size().y / 2.0), g.clone(), main_col);
                             if !a.detail.is_empty() {
@@ -300,8 +300,8 @@ impl Grifo {
                             let presp = ui.interact(pr, id.with("dlim"), Sense::click());
                             let on = rule.dl_kbps > 0;
                             ui.painter().rect(pr, th::PILL, if on { alpha(tk.dl, 0.14) } else if presp.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { alpha(tk.dl, 0.5) } else { tk.border }));
-                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, txt, th::font(th::XS), if on { tk.dl } else { tk.muted_fg });
-                            if presp.on_hover_text("Límite de bajada real con el driver incluido, también con VPN (administrador)").clicked() { cell_clicks.push(1); }
+                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, crate::i18n::tr_dyn(&txt), th::font(th::XS), if on { tk.dl } else { tk.muted_fg });
+                            if presp.on_hover_text(crate::i18n::tr("Límite de bajada real con el driver incluido, también con VPN (administrador)")).clicked() { cell_clicks.push(1); }
                         }
                         "Lím. subida" => {
                             let txt = if rule.ul_kbps > 0 { format!("{} kbps", rule.ul_kbps) } else { "Sin límite".into() };
@@ -309,15 +309,15 @@ impl Grifo {
                             let presp = ui.interact(pr, id.with("lim"), Sense::click());
                             let on = rule.ul_kbps > 0;
                             ui.painter().rect(pr, th::PILL, if on { tk.selected } else if presp.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { alpha(tk.primary, 0.5) } else { tk.border }));
-                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, txt, th::font(th::XS), if on { tk.primary } else { tk.muted_fg });
-                            if presp.on_hover_text("Editar límites").clicked() { cell_clicks.push(1); }
+                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, crate::i18n::tr_dyn(&txt), th::font(th::XS), if on { tk.primary } else { tk.muted_fg });
+                            if presp.on_hover_text(crate::i18n::tr("Editar límites")).clicked() { cell_clicks.push(1); }
                         }
                         "Bloqueo" => {
                             let br = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), Vec2::splat(24.0));
                             let bresp = ui.interact(br, id.with("blk"), Sense::click());
                             if bresp.hovered() { ui.painter().rect_filled(br, th::RADIUS, tk.hover); }
                             icons::paint(ui.painter(), br.shrink(4.0), Icon::Ban, if blocked { tk.destructive } else { tk.faint });
-                            if bresp.on_hover_text(if blocked { "Permitir" } else { "Bloquear (entrada y salida)" }).clicked() { cell_clicks.push(2); }
+                            if bresp.on_hover_text(crate::i18n::tr(if blocked { "Permitir" } else { "Bloquear (entrada y salida)" })).clicked() { cell_clicks.push(2); }
                         }
                         "Prioridad" => {
                             // Acceso directo como los límites: pastilla clicable
@@ -332,8 +332,8 @@ impl Grifo {
                             let pr = Rect::from_min_size(pos2(r.left(), r.center().y - 11.0), vec2((r.width() - 4.0).min(90.0), 22.0));
                             let presp = ui.interact(pr, id.with("prio"), Sense::click());
                             ui.painter().rect(pr, th::PILL, if on { alpha(pc, 0.14) } else if presp.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, if on { alpha(pc, 0.5) } else { tk.border }));
-                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, &rule.priority, th::font(th::XS), pc);
-                            if presp.on_hover_text("Editar prioridad · clic para cambiar (Normal → Alta → Crítica → Baja)").clicked() { cell_clicks.push(5); }
+                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, crate::i18n::tr(&rule.priority), th::font(th::XS), pc);
+                            if presp.on_hover_text(crate::i18n::tr("Editar prioridad · clic para cambiar (Normal → Alta → Crítica → Baja)")).clicked() { cell_clicks.push(5); }
                         }
                         "Descargado" => { let v = self.today.apps.get(&a.path).map(|x| x.rx).unwrap_or(0); kit::cell_text(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
                         "Enviado" => { let v = self.today.apps.get(&a.path).map(|x| x.tx).unwrap_or(0); kit::cell_text(ui, r, &if v > 0 { fmt_bytes(v) } else { "—".into() }, tk.muted_fg) }
@@ -414,9 +414,9 @@ impl Grifo {
         let shown = self.visible_apps().len();
         let hidden = self.settings.hidden.len();
         ui.painter().text(pos2(bar.left(), bar.center().y), Align2::LEFT_CENTER,
-            format!("{shown} apps{}", if hidden > 0 { format!(" · {hidden} ocultas") } else { String::new() }), th::font(th::XS), tk.muted_fg);
+            crate::i18n::tr_dyn(&format!("{shown} apps{}", if hidden > 0 { format!(" · {hidden} ocultas") } else { String::new() })), th::font(th::XS), tk.muted_fg);
         let meas = if self.snap.demo { "datos de demostración".to_string() } else if self.snap.etw_ok { format!("medido en {} ms · ETW", self.snap.took_ms) } else { format!("leído en {} ms", self.snap.took_ms) };
-        let g = ui.painter().layout_no_wrap(meas, th::font(th::XS), tk.muted_fg);
+        let g = ui.painter().layout_no_wrap(crate::i18n::tr_dyn(&meas), th::font(th::XS), tk.muted_fg);
         let gx = bar.right() - g.size().x;
         icons::paint(ui.painter(), Rect::from_center_size(pos2(gx - 10.0, bar.center().y), Vec2::splat(12.0)), Icon::Bolt, tk.muted_fg);
         ui.painter().galley(pos2(gx, bar.center().y - g.size().y / 2.0), g, tk.muted_fg);
@@ -428,7 +428,7 @@ impl Grifo {
         let mut iui = ui.new_child(egui::UiBuilder::new().max_rect(ir.shrink2(vec2(sp(1.5), 5.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         iui.spacing_mut().item_spacing.x = sp(0.5);
         let sel = self.snap.apps.iter().find(|a| a.key == self.selected).cloned();
-        if kit::button(&mut iui, Btn::Ghost, Some(Icon::Plus), "Regla").on_hover_text("Límites y horario de la app elegida").clicked() {
+        if kit::button(&mut iui, Btn::Ghost, Some(Icon::Plus), "Regla").on_hover_text(crate::i18n::tr("Límites y horario de la app elegida")).clicked() {
             self.dialog = Some(match &sel { Some(a) => Dialog::Rule(self.rule_for(a), self.rules.contains_key(&a.path)), None => Dialog::Pick(Pick::Rule, String::new()) });
         }
         if kit::button(&mut iui, Btn::Ghost, Some(Icon::Gauge), "Cuota").clicked() {
@@ -436,7 +436,7 @@ impl Grifo {
         }
         let (sr, _) = iui.allocate_exact_size(vec2(9.0, 22.0), Sense::hover());
         iui.painter().line_segment([sr.center_top(), sr.center_bottom()], Stroke::new(1.0_f32, tk.border));
-        if kit::button(&mut iui, Btn::Ghost, Some(Icon::Filter), "").on_hover_text("Filtros").clicked() { self.go(Page::Filtros); }
+        if kit::button(&mut iui, Btn::Ghost, Some(Icon::Filter), "").on_hover_text(crate::i18n::tr("Filtros")).clicked() { self.go(Page::Filtros); }
         let vresp = kit::button(&mut iui, Btn::Ghost, Some(Icon::Dots), "Vista");
         let pid = Id::new("view-pop");
         if vresp.clicked() { iui.memory_mut(|m| m.toggle_popup(pid)); }
@@ -483,8 +483,8 @@ impl Grifo {
             });
             rows.row("Límite de bajada", "Real, con el driver incluido", |ui| { kit::label(ui, if rule.dl_kbps > 0 { format!("{} kbps", rule.dl_kbps) } else { "—".into() }, th::XS, tk.muted_fg); });
             rows.row("Prioridad", "Marca DSCP", |ui| {
-                egui::ComboBox::from_id_salt(("prio", &a.path)).width(96.0).selected_text(rule.priority.clone()).show_ui(ui, |ui| {
-                    for p in store::PRIORITIES { ui.selectable_value(&mut rule.priority, p.to_string(), p); }
+                egui::ComboBox::from_id_salt(("prio", &a.path)).width(96.0).selected_text(crate::i18n::tr(&rule.priority).to_string()).show_ui(ui, |ui| {
+                    for p in store::PRIORITIES { ui.selectable_value(&mut rule.priority, p.to_string(), crate::i18n::tr(p)); }
                 });
             });
             rows.row("Cuota", &q.as_ref().map(|q| format!("{} de {} {}", fmt_bytes(q.used), fmt_bytes(q.limit_bytes()), if q.period == 0 { "al día" } else { "al mes" })).unwrap_or_else(|| "Datos antes de actuar".into()), |ui| {
@@ -624,7 +624,7 @@ impl Grifo {
                     _ => { let br = Rect::from_min_size(pos2(r.left(), r.center().y - 12.0), vec2(r.width().min(110.0), 24.0));
                            let b = ui.interact(br, id.with("edit"), Sense::click());
                            ui.painter().rect(br, th::RADIUS, if b.hovered() { tk.hover } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, tk.border));
-                           ui.painter().text(br.center(), Align2::CENTER_CENTER, "Editar reglas", th::font(th::XS), tk.foreground);
+                           ui.painter().text(br.center(), Align2::CENTER_CENTER, crate::i18n::tr("Editar reglas"), th::font(th::XS), tk.foreground);
                            if b.clicked() { clicked_btn = Some(1u8); } }
                 });
                 if resp.clicked() { open = Some((p.clone(), n.clone(), 0)); }
@@ -762,7 +762,7 @@ impl Grifo {
                                     if kit::icon_button(ui, Icon::Trash, "Borrar regla").clicked() { del = Some(r.clone()); }
                                     if kit::icon_button(ui, Icon::Edit, "Editar").clicked() { edit = Some(r.clone()); }
                                     let mut on = r.enabled;
-                                    if kit::switch(ui, &mut on).on_hover_text(if on { "Pausar regla" } else { "Activar regla" }).changed() { let mut x = r.clone(); x.enabled = on; save = Some(x); }
+                                    if kit::switch(ui, &mut on).on_hover_text(crate::i18n::tr(if on { "Pausar regla" } else { "Activar regla" })).changed() { let mut x = r.clone(); x.enabled = on; save = Some(x); }
                                 });
                             });
                         });
@@ -1170,8 +1170,8 @@ impl Grifo {
                     kit::section(ui, "", |rows| {
                         rows.row("Nombre", "Así aparece el chip en Actividad", |ui| { kit::field(ui, &mut f.name, "Por ejemplo, Juegos", 200.0, None); });
                         rows.row("Condición", "", |ui| {
-                            egui::ComboBox::from_id_salt("ffield").width(200.0).selected_text(store::FILTER_FIELDS[f.field.min(4)]).show_ui(ui, |ui| {
-                                for (i, n) in store::FILTER_FIELDS.iter().enumerate() { ui.selectable_value(&mut f.field, i, *n); }
+                            egui::ComboBox::from_id_salt("ffield").width(200.0).selected_text(crate::i18n::tr(store::FILTER_FIELDS[f.field.min(4)])).show_ui(ui, |ui| {
+                                for (i, n) in store::FILTER_FIELDS.iter().enumerate() { ui.selectable_value(&mut f.field, i, crate::i18n::tr(n)); }
                             });
                         });
                         if f.field == 4 {
@@ -1230,7 +1230,7 @@ impl Grifo {
             Dialog::Confirm(title, body, act) => {
                 let mut yes = false;
                 let open = kit::dialog(ctx, "confirm", &title, 440.0, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&body).size(th::SM).color(tk.muted_fg)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr_dyn(&body)).size(th::SM).color(tk.muted_fg)).wrap());
                     let mut keep = true;
                     kit::dialog_buttons(ui, |ui| {
                         if kit::button(ui, Btn::Danger, Some(Icon::Trash), &title).clicked() { yes = true; }
@@ -1290,7 +1290,7 @@ fn speed_pill(ui: &mut Ui, ic: Icon, text: &str, color: Color32) {
 /// Chip de motor (Bloqueador/Limitador/Prioridades): punto verde o gris y clic para alternar.
 fn engine_chip(ui: &mut Ui, name: &str, on: &mut bool) {
     let tk = t();
-    if kit::chip(ui, name, *on, Some(if *on { tk.success } else { tk.faint }), None).on_hover_text(if *on { "Activo · clic para pausar" } else { "En pausa · clic para activar" }).clicked() { *on = !*on; }
+    if kit::chip(ui, name, *on, Some(if *on { tk.success } else { tk.faint }), None).on_hover_text(crate::i18n::tr(if *on { "Activo · clic para pausar" } else { "En pausa · clic para activar" })).clicked() { *on = !*on; }
 }
 /// Velocidad con su flecha dibujada (nunca un glifo de fuente).
 fn speed_cell(ui: &Ui, r: Rect, ic: Icon, text: &str, color: Color32) {

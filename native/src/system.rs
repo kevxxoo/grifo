@@ -185,11 +185,13 @@ mod tray {
         let (tip, balloon, show) = { let mut c = core(); (c.tray_tip.clone(), c.balloon.take(), c.settings.tray_speed) };
         let mut nid = data(hwnd);
         nid.uFlags = NIF_TIP;
-        copy(&mut nid.szTip, if show { &tip } else { "Grifo" });
+        let tip_tr = crate::i18n::tr_dyn(&tip);
+        copy(&mut nid.szTip, if show { &tip_tr } else { "Grifo" });
         if let Some((title, text)) = balloon {
             nid.uFlags |= NIF_INFO;
-            copy(&mut nid.szInfoTitle, &title);
-            copy(&mut nid.szInfo, &text);
+            copy(&mut nid.szInfoTitle, crate::i18n::tr(&title));
+            let text_tr = crate::i18n::tr_dyn(&text);
+            copy(&mut nid.szInfo, &text_tr);
             nid.dwInfoFlags = NIIF_INFO;
         }
         Shell_NotifyIconW(NIM_MODIFY, &nid);
@@ -225,7 +227,7 @@ mod tray {
         let (lim, blk, pri) = { let c = core(); (c.settings.limiter_on, c.settings.blocker_on, c.settings.prio_on) };
         let m = CreatePopupMenu();
         let item = |id: usize, text: &str, checked: bool| {
-            let w = wide(text);
+            let w = wide(crate::i18n::tr(text));
             AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED }, id, w.as_ptr());
         };
         item(ID_OPEN, "Abrir Grifo", false);

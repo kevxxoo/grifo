@@ -25,8 +25,8 @@ pub const PAGES: [(&str, Icon, &str, &str); 10] = [
 pub const UPDATES: usize = 7;
 pub const HELP: usize = 9;
 /// Índice de búsqueda: (sección, ajuste, palabras extra).
-const INDEX: [(usize, &str, &str); 27] = [
-    (0, "Tema", "claro oscuro sistema modo"), (0, "Color de acento", "color rosa azul windows"), (0, "Animaciones", "movimiento rapidas"),
+const INDEX: [(usize, &str, &str); 28] = [
+    (0, "Idioma", "language idioma español english chino 中文"), (0, "Tema", "claro oscuro sistema modo"), (0, "Color de acento", "color rosa azul windows"), (0, "Animaciones", "movimiento rapidas"),
     (0, "Densidad de las listas", "compacta filas"), (0, "Unidades de velocidad", "kbps mbps kb/s"),
     (1, "Abrir Grifo al iniciar Windows", "arranque inicio registro"), (1, "Empezar oculto en la bandeja", "minimizado"), (1, "Cerrar a la bandeja", "bandeja tray icono"),
     (1, "Velocidad en el icono de la bandeja", "tooltip"), (1, "Comprobar actualizaciones al abrir", "version"),
@@ -61,7 +61,7 @@ impl Grifo {
             let (r, resp) = nui.allocate_exact_size(vec2(nui.available_width(), th::NAV_ROW), Sense::click());
             kit::hover_fill(&nui, &resp, resp.id, th::RADIUS, if chosen { tk.current } else { Color32::TRANSPARENT });
             icons::paint(nui.painter(), Rect::from_center_size(pos2(r.left() + sp(2.0) + 8.0, r.center().y), Vec2::splat(16.0)), *ic, if chosen { tk.primary } else { tk.muted_fg });
-            nui.painter().text(pos2(r.left() + sp(2.0) + 16.0 + sp(2.5), r.center().y), Align2::LEFT_CENTER, *name, if chosen { th::semi(th::SM) } else { th::font(th::SM) }, tk.foreground);
+            nui.painter().text(pos2(r.left() + sp(2.0) + 16.0 + sp(2.5), r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(name), if chosen { th::semi(th::SM) } else { th::font(th::SM) }, tk.foreground);
             if i == UPDATES && self.update_url.is_some() { nui.painter().circle_filled(pos2(r.right() - sp(3.0), r.center().y), 4.0, tk.primary); }
             if resp.clicked() { self.settings_page = i; self.settings_search.clear(); }
         }
@@ -101,6 +101,11 @@ impl Grifo {
 
     fn s_apariencia(&mut self, ui: &mut Ui, s: &mut store::Settings) {
         let tk = t();
+        kit::section(ui, "Idioma", |rows| {
+            rows.row("Idioma", "Cambia al instante y se guarda para la próxima vez", |ui| {
+                kit::segmented(ui, &mut s.lang, &crate::i18n::LANG_NAMES);
+            });
+        });
         kit::section(ui, "Tema", |rows| {
             rows.full(|ui| {
                 ui.horizontal(|ui| {
@@ -122,7 +127,7 @@ impl Grifo {
                         let win = Rect::from_min_max(rect.min, rect.max - vec2(0.0, 22.0));
                         ui.painter().rect_stroke(win, th::RADIUS_LG, Stroke::new(if s.theme == i { 2.0_f32 } else { 1.0 }, if s.theme == i { tk.primary } else { tk.border }));
                         if resp.hovered() && s.theme != i { ui.painter().rect_stroke(win, th::RADIUS_LG, Stroke::new(1.0_f32, tk.input)); }
-                        ui.painter().text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, *name, if s.theme == i { th::semi(th::XS + 1.0) } else { th::font(th::XS + 1.0) }, tk.foreground);
+                        ui.painter().text(pos2(rect.center().x, rect.bottom() - 9.0), Align2::CENTER_CENTER, crate::i18n::tr(name), if s.theme == i { th::semi(th::XS + 1.0) } else { th::font(th::XS + 1.0) }, tk.foreground);
                     }
                 });
             });
@@ -138,7 +143,7 @@ impl Grifo {
                     ui.painter().circle_filled(rect.center(), 10.0, c);
                     if i == 6 { icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(11.0)), Icon::Monitor, Color32::WHITE); }
                     if s.accent == i { ui.painter().circle_stroke(rect.center(), 12.5, Stroke::new(2.0_f32, tk.foreground)); }
-                    if resp.on_hover_text(th::ACCENTS[i].0).clicked() { s.accent = i; }
+                    if resp.on_hover_text(crate::i18n::tr(th::ACCENTS[i].0)).clicked() { s.accent = i; }
                 }
             });
             rows.row("Animaciones", "Los tiempos de Glint: entrar 70 ms, salir 160 ms", |ui| { kit::segmented(ui, &mut s.motion, &["Normales", "Rápidas", "Sin animación"]); });
@@ -339,7 +344,7 @@ impl Grifo {
                     ui.add_space(sp(1.5));
                 }
                 let color = if matches!(estado, crate::updater::UpdState::Error(_)) { tk.destructive } else { tk.muted_fg };
-                ui.add(egui::Label::new(egui::RichText::new(estado.texto()).size(th::XS).color(color)).wrap().selectable(false));
+                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr_dyn(&estado.texto())).size(th::XS).color(color)).wrap().selectable(false));
                 if matches!(estado, crate::updater::UpdState::Error(_)) && rel.is_some() {
                     ui.add_space(sp(2.0));
                     ui.horizontal(|ui| {
@@ -401,7 +406,8 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
 
-const CHANGELOG: [(&str, &str); 6] = [
+const CHANGELOG: [(&str, &str); 7] = [
+    ("Idiomas", "Español, English y 中文 en Ajustes › Apariencia, al instante"),
     ("Actualizar dentro de Grifo", "Botón Actualizar ahora: descarga, verifica sha256 e instala encima sin navegador"),
     ("Límite de bajada real", "Driver incluido en el instalador; frena por aplicación también con VPN puesta"),
     ("Borde de ventana", "Línea fina alrededor para no perderse sobre fondos parecidos"),

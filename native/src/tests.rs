@@ -159,6 +159,7 @@ fn render() {
     let light = std::env::var("GRIFO_LIGHT").is_ok();
     let mut s = crate::core::core().settings.clone();
     s.theme = if light { 0 } else { 1 };
+    if let Ok(l) = std::env::var("GRIFO_LANG") { s.lang = l.parse().unwrap_or(0); }
     crate::core::core().update_settings(s);
     for (p, n) in pages {
         let mut app = Grifo::new();
@@ -229,4 +230,23 @@ fn iconos_cadena_completa() {
     // Avatar final: inicial digna, nunca cuadrado genérico.
     assert_eq!(crate::initials("Cola de impresión"), "C");
     assert_eq!(crate::initials("Óptima"), "Ó");
+}
+
+#[test]
+fn catalogo_idiomas_completo() {
+    // Ninguna clave sin traducir en English/中文 y huecos parejos.
+    assert!(crate::i18n::DICT.len() > 600);
+    for (es, en, zh) in crate::i18n::DICT {
+        assert!(!es.is_empty() && !en.is_empty() && !zh.is_empty(), "entrada vacía: {es}");
+        assert_eq!(es.matches('{').count(), en.matches('{').count(), "huecos EN: {es}");
+        assert_eq!(es.matches('{').count(), zh.matches('{').count(), "huecos ZH: {es}");
+    }
+    crate::i18n::set_lang(crate::i18n::EN);
+    assert_eq!(crate::i18n::tr("Ajustes"), "Settings");
+    assert_eq!(crate::i18n::tr_dyn("Bajada 1.0 MB/s   Subida 2.0 KB/s"), "Download 1.0 MB/s   Upload 2.0 KB/s");
+    crate::i18n::set_lang(crate::i18n::ZH);
+    assert_eq!(crate::i18n::tr("Ajustes"), "设置");
+    assert!(crate::i18n::tr_dyn("Actualizar ahora").chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+    crate::i18n::set_lang(crate::i18n::ES);
+    assert_eq!(crate::i18n::tr("Ajustes"), "Ajustes");
 }

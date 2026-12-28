@@ -25,6 +25,10 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
   «Actualizar ahora» descarga el instalador (o el zip portable), verifica tamaño
   y firma sha256 contra GitHub e instala encima conservando ajustes y reglas,
   sin abrir el navegador. Si algo falla a mitad, restaura la versión anterior.
+- **Idiomas**: Español, English y 中文 (chino simplificado) en Ajustes ›
+  Apariencia › Idioma. Cambia al instante, se guarda y también traduce el
+  instalador y el menú de la bandeja. La primera instalación detecta el
+  idioma de Windows; quien ya tenía Grifo se queda en Español.
 - **Paleta de comandos** (Ctrl+K) para saltar a secciones, apps y acciones.
 - **Ayuda y errores**: reportar un error o sugerir una mejora directo en GitHub.
 - Ventana con **borde fino** para no perderse sobre fondos parecidos y tamaño
@@ -48,12 +52,17 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 USDT (BEP20 / BNB Smart Chain): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
 
 ## English
-Free, open-source per-application bandwidth control for Windows. Native Rust
+The interface is available in Spanish, English and Simplified Chinese
+(Settings › Appearance › Language). Free, open-source per-application bandwidth control for Windows. Native Rust
 (egui, GPU, no WebView), no telemetry, everything local. Upload limits via
 Windows QoS, blocking via Windows Firewall and real per-app download
 limits via the bundled signed WinDivert driver (LGPLv3, admin required;
 capture only while a download limit is active). Donations (USDT
 BEP20): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
+
+## 中文
+界面支持西班牙语、英语和简体中文（设置 › 外观 › 语言），切换立即生效。
+免费开源的 Windows 按应用程序带宽控制工具，无遥测。
 
 MIT License. El diseño está portado de [Glint](https://github.com/shadijhade/glint)
 (MIT, © 2025-2026 Shadi Sadi): ver `NOTICE`.

@@ -348,6 +348,13 @@ pub fn install_fonts(ctx: &egui::Context) {
             semi.push("segoe-sym".into());
         }
     }
+    // Chino simplificado sin cuadritos en cualquier Windows: subset libre
+    // de Noto Sans SC (OFL, assets/OFL-NotoSansSC.txt) como fallback tras
+    // Segoe UI; cubre GB2312 nivel 1 y todo el vocabulario de la interfaz.
+    fonts.font_data.insert("noto-sc".into(),
+        egui::FontData::from_static(include_bytes!("../../assets/NotoSansSC-Grifo.otf")));
+    fonts.families.entry(FontFamily::Proportional).or_default().push("noto-sc".into());
+    semi.push("noto-sc".into());
     fonts.families.insert(FontFamily::Name("semi".into()), semi);
     ctx.set_fonts(fonts);
 }

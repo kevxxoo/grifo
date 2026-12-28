@@ -31,6 +31,7 @@ pub const FILTER_FIELDS: [&str; 5] = ["Nombre contiene", "Ruta contiene", "IP re
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Settings {
+    pub lang: usize,        // 0 español, 1 english, 2 中文
     pub theme: usize,       // 0 claro, 1 oscuro, 2 sistema
     pub accent: usize,
     pub units: usize,       // 0 auto, 1 KB/s, 2 MB/s, 3 kbps, 4 Mbps
@@ -55,7 +56,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 2, accent: 0, units: 0, motion: 0, compact: false, autostart: false, start_hidden: true,
+        Self { lang: 0, theme: 2, accent: 0, units: 0, motion: 0, compact: false, autostart: false, start_hidden: true,
             close_to_tray: true, tray_speed: true, check_updates: true, limiter_on: true, blocker_on: true, prio_on: true,
             blocker_mode: 0, exempt_system: true, stats_on: true, history_on: true, history_days: 30, notify_quota: true,
             hidden: Vec::new(), filters: Vec::new() }
@@ -63,9 +64,17 @@ impl Default for Settings {
 }
 pub fn load_settings() -> Settings {
     let p = data_dir().join("settings.json");
-    if p.exists() { return read_json(p); }
+    if p.exists() {
+        // Quien ya tenía Grifo (sin campo lang) se queda en Español;
+        // solo la primera instalación detecta el idioma de Windows.
+        let raw = std::fs::read_to_string(&p).unwrap_or_default();
+        let mut s: Settings = serde_json::from_str(&raw).unwrap_or_default();
+        if !raw.contains("\"lang\"") { s.lang = 0; }
+        return s;
+    }
     // Migración desde v1.1 (accent.txt)
     let mut s = Settings::default();
+    s.lang = crate::i18n::detect_system_lang();
     if let Ok(v) = std::fs::read_to_string(data_dir().join("accent.txt")) { if let Ok(i) = v.trim().parse::<usize>() { s.accent = i % 7; } }
     s
 }

@@ -284,6 +284,7 @@ impl Core {
     pub fn update_settings(&mut self, s: Settings) {
         let reeval = s.limiter_on != self.settings.limiter_on || s.blocker_on != self.settings.blocker_on || s.prio_on != self.settings.prio_on;
         self.settings = s;
+        crate::i18n::set_lang(self.settings.lang);
         store::save_settings(&self.settings);
         if reeval { self.force_eval(); }
     }
