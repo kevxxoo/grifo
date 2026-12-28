@@ -25,13 +25,46 @@ jobs:
         shell: bash
         run: echo "version=$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
+      # El driver WinDivert va embebido en el binario (include_bytes! en
+      # native/src/driver.rs y setup.rs). Los binarios firmados no viven en
+      # el repo: se bajan del paquete oficial 2.2.2 y se verifica su SHA256
+      # contra el que lleva la versión probada antes de compilar.
+      - name: Driver WinDivert oficial
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://reqrypt.org/download/WinDivert-2.2.2-A.zip' -OutFile "$env:RUNNER_TEMP\WinDivert.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\WinDivert.zip" -DestinationPath "$env:RUNNER_TEMP\WinDivert" -Force
+          $origen = Get-ChildItem "$env:RUNNER_TEMP\WinDivert" -Recurse -Filter 'WinDivert64.sys' | Select-Object -First 1
+          if (-not $origen) { throw 'No se encontro WinDivert64.sys en el paquete oficial' }
+          $destino = 'native/vendor/windivert'
+          New-Item -ItemType Directory -Force -Path $destino | Out-Null
+          Copy-Item (Join-Path $origen.DirectoryName 'WinDivert.dll') "$destino/WinDivert.dll" -Force
+          Copy-Item $origen.FullName "$destino/WinDivert64.sys" -Force
+          $esperado = @{
+            'WinDivert.dll'   = 'c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2'
+            'WinDivert64.sys' = '8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2'
+          }
+          foreach ($nombre in $esperado.Keys) {
+            $hash = (Get-FileHash "$destino/$nombre" -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $esperado[$nombre]) { throw "SHA256 de $nombre no coincide: $hash" }
+            Write-Host "$nombre OK $hash"
+          }
+
       - name: Tests
         working-directory: native
         run: cargo test --release
 
-      - name: Compilar
+      # Instalador y portable son binarios distintos: primero el portable
+      # (grifo) y luego el instalador (grifo-setup) con el portable embebido.
+      # Así cada uno abre como lo que es aunque lo renombren.
+      - name: Compilar portable
         working-directory: native
-        run: cargo build --release
+        run: cargo build --release --bin grifo
+
+      - name: Compilar instalador con portable embebido
+        working-directory: native
+        shell: bash
+        run: GRIFO_PAYLOAD="$GITHUB_WORKSPACE/native/target/release/grifo.exe" cargo build --release --bin grifo-setup
 
       - name: Empaquetar portable e instalador premium
         shell: pwsh
@@ -48,8 +81,7 @@ jobs:
             dist/Grifo-*-instalador.exe
             dist/Grifo-*-portable.zip
 
-
-      - name: Subir artefacto de prueba
+      - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
           name: Grifo-${{ steps.ver.outputs.version }}
