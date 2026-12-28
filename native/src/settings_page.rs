@@ -287,7 +287,14 @@ impl Grifo {
         let tk = t();
         let checking = self.update_rx.is_some();
         let mut check = false;
-        let newer = self.update_url.clone();
+        let mut actualizar = false;
+        let mut ensayar = false;
+        let mut cancelar = false;
+        let mut solo_instalador = false;
+        let newer = self.update_url.is_some();
+        let rel = self.update_release.clone();
+        let estado = self.upd_state.clone();
+        let ocupado = estado.busy();
         let idx = ui.painter().add(egui::Shape::Noop);
         let resp = kit::card_frame().inner_margin(egui::Margin::same(sp(5.0))).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -296,18 +303,51 @@ impl Grifo {
                 ui.add_space(sp(2.0));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = sp(1.0);
-                    kit::semi(ui, if newer.is_some() { "Hay una versión nueva de Grifo" } else { "Grifo está al día" }, 18.0, tk.foreground);
+                    kit::semi(ui, if newer { "Hay una versión nueva de Grifo" } else { "Grifo está al día" }, 18.0, tk.foreground);
                     ui.horizontal(|ui| {
                         kit::badge(ui, &format!("Instalada {VERSION}"), tk.muted_fg);
-                        if newer.is_some() { kit::badge(ui, self.update_text.trim_start_matches("Hay versión nueva: ").trim_end_matches('.'), tk.primary); }
+                        if let Some(r) = &rel {
+                            if newer { kit::badge(ui, &format!("v{}", r.version), tk.primary); }
+                        }
                     });
                     kit::label(ui, &self.update_text, th::XS, tk.muted_fg);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(u) = &newer { if kit::button(ui, Btn::Primary, Some(Icon::Download), "Descargar").clicked() { system::open_url(u); } }
-                    ui.add_enabled_ui(!checking, |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::Refresh), if checking { "Comprobando…" } else { "Comprobar ahora" }).clicked() { check = true; } });
+                    if matches!(estado, crate::updater::UpdState::Downloading { .. }) {
+                        if kit::button(ui, Btn::Secondary, None, "Cancelar").clicked() { cancelar = true; }
+                        ui.add_enabled_ui(false, |ui| {
+                            let _ = kit::button(ui, Btn::Primary, Some(Icon::Download), "Descargando…");
+                        });
+                    } else if newer {
+                        ui.add_enabled_ui(!ocupado, |ui| {
+                            if kit::button(ui, Btn::Primary, Some(Icon::Download), "Actualizar ahora").clicked() { actualizar = true; }
+                        });
+                    }
+                    ui.add_enabled_ui(!checking && !ocupado, |ui| {
+                        if kit::button(ui, Btn::Secondary, Some(Icon::Refresh), if checking { "Comprobando…" } else { "Comprobar ahora" }).clicked() { check = true; }
+                    });
                 });
             });
+            // Estado de la actualización dentro del programa: progreso,
+            // verificación, instalación o error con reintento. Nada de
+            // navegador: descarga, verifica sha256 e instala encima.
+            if estado != crate::updater::UpdState::Idle {
+                ui.add_space(sp(3.0));
+                if let crate::updater::UpdState::Downloading { done, total } = estado {
+                    let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                    kit::progress(ui, frac, tk.primary);
+                    ui.add_space(sp(1.5));
+                }
+                let color = if matches!(estado, crate::updater::UpdState::Error(_)) { tk.destructive } else { tk.muted_fg };
+                ui.add(egui::Label::new(egui::RichText::new(estado.texto()).size(th::XS).color(color)).wrap().selectable(false));
+                if matches!(estado, crate::updater::UpdState::Error(_)) && rel.is_some() {
+                    ui.add_space(sp(2.0));
+                    ui.horizontal(|ui| {
+                        if kit::button(ui, Btn::Primary, Some(Icon::Refresh), "Reintentar").clicked() { actualizar = true; }
+                        if kit::button(ui, Btn::Secondary, Some(Icon::Download), "Descargar instalador aquí").clicked() { solo_instalador = true; }
+                    });
+                }
+            }
         });
         let shapes: Vec<egui::Shape> = th::raised().iter().map(|sh| egui::Shape::Rect(sh.as_shape(resp.response.rect, egui::Rounding::same(th::RADIUS_LG)))).collect();
         ui.painter().set(idx, egui::Shape::Vec(shapes));
@@ -317,10 +357,37 @@ impl Grifo {
         });
         kit::section(ui, "", |rows| {
             rows.switch_row("Comprobar al abrir", "Consulta las versiones publicadas en GitHub", &mut s.check_updates);
+            rows.row("Actualizar dentro de Grifo", "Descarga, verifica la firma sha256 e instala encima conservando ajustes y reglas; sin navegador", |_| {});
+            // Ensayo: instala encima la última publicada aunque sea igual
+            // o anterior, para ver el ciclo completo sin esperar a la
+            // siguiente versión. Doble toque para no hacerlo sin querer.
+            if let Some(r) = &rel {
+                let etiqueta = if self.upd_confirm_ensayo {
+                    format!("Pulsa otra vez: instalar v{} encima", r.version)
+                } else { "Ensayar actualización".to_string() };
+                rows.row("Ensayar actualización",
+                    &format!("Descarga la v{} publicada y la instala encima reabriendo Grifo, para probar el ciclo entero", r.version),
+                    |ui| {
+                        ui.add_enabled_ui(!ocupado, |ui| {
+                            if kit::button(ui, Btn::Secondary, Some(Icon::Refresh), &etiqueta).clicked() { ensayar = true; }
+                        });
+                    });
+            }
             rows.row("Todas las versiones", "github.com/kxxqva/grifo/releases", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/kxxqva/grifo/releases"); } });
         });
-        if check { self.start_update_check(); }
-        let _ = (tk, backend::UPDATE_REPO);
+        if check { self.upd_confirm_ensayo = false; self.start_update_check(); }
+        if cancelar { self.cancel_update_download(); }
+        if actualizar { self.upd_confirm_ensayo = false; self.start_update_download(false, false); }
+        if solo_instalador { self.start_update_download(false, true); }
+        if ensayar {
+            if self.upd_confirm_ensayo {
+                self.upd_confirm_ensayo = false;
+                self.start_update_download(true, false);
+            } else {
+                self.upd_confirm_ensayo = true;
+            }
+        }
+        let _ = backend::UPDATE_REPO;
     }
 }
 
@@ -335,11 +402,11 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
 
 const CHANGELOG: [(&str, &str); 6] = [
-    ("Botones de ventana de Glint", "Puntos rojo, amarillo y verde; al pasar el ratón muestran ×, − y □"),
-    ("Iconos reales de cada programa", "Se leen del .exe (48 px); si no tiene, un icono de aplicación, nunca una letra"),
-    ("Sin cuadrados vacíos", "Todas las flechas y marcas se dibujan como vectores"),
+    ("Actualizar dentro de Grifo", "Botón Actualizar ahora: descarga, verifica sha256 e instala encima sin navegador"),
+    ("Límite de bajada real", "Driver incluido en el instalador; frena por aplicación también con VPN puesta"),
+    ("Borde de ventana", "Línea fina alrededor para no perderse sobre fondos parecidos"),
     ("Actividad como NetLimiter", "Árbol de conexiones, límites de bajada y subida, totales y menú completo"),
-    ("Velocidad en vivo", "Medición ETW más robusta y reapertura como administrador en un clic"),
+    ("Iconos reales de cada programa", "Se leen del .exe; si no tiene, un icono de aplicación, nunca una letra"),
     ("Donar", "Tarjeta con la dirección, botón Copiar y código QR"),
 ];
 

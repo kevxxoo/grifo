@@ -15,6 +15,7 @@ mod setup;
 mod store;
 mod system;
 mod theme;
+mod updater;
 #[cfg(test)]
 mod tests;
 
@@ -101,7 +102,11 @@ pub struct Grifo {
     pub stats_period: usize, pub stats_cache: Option<(usize, Instant, Vec<DayStats>)>,
     pub hist_day: i64, pub hist_zone: usize, pub hist_search: String, pub hist_cache: Option<(String, Instant, Vec<store::HistEntry>)>,
     pub apps_search: String,
-    pub update_text: String, pub update_url: Option<String>, pub update_rx: Option<Receiver<(String, Option<String>)>>,
+    pub update_text: String, pub update_url: Option<String>, pub update_rx: Option<Receiver<updater::Check>>,
+    pub update_release: Option<updater::Release>, pub upd_state: updater::UpdState,
+    pub upd_rx: Option<Receiver<updater::UpdEvent>>, pub upd_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub upd_ensayo: bool, pub upd_confirm_ensayo: bool, pub upd_solo_instalador: bool,
+    pub upd_close_at: Option<Instant>,
     pub icons: HashMap<String, Option<egui::TextureHandle>>, pub logo: Option<egui::TextureHandle>,
     pub started: Instant, pub autostart_real: Option<bool>, pub sys_light: Option<bool>, pub last_sys_check: Instant,
     pub fonts_ready: bool, pub demo_seen: bool, pub last_seq: u64, pub style_key: (bool, usize, usize, bool), pub snoozed: Vec<String>, pub expanded: std::collections::HashSet<String>,
@@ -117,6 +122,9 @@ impl Grifo {
             settings_page: 0, settings_search: String::new(), stats_period: 0, stats_cache: None,
             hist_day: 0, hist_zone: 0, hist_search: String::new(), hist_cache: None, apps_search: String::new(),
             update_text: "Sin comprobar todavía.".into(), update_url: None, update_rx: None,
+            update_release: None, upd_state: updater::UpdState::Idle, upd_rx: None,
+            upd_cancel: Default::default(), upd_ensayo: false, upd_confirm_ensayo: false,
+            upd_solo_instalador: false, upd_close_at: None,
             icons: HashMap::new(), logo: None, started: Instant::now(), autostart_real: None, sys_light: system::system_light(),
             last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, last_seq: u64::MAX, style_key: (false, usize::MAX, usize::MAX, false), snoozed: Vec::new(), expanded: Default::default() }
     }
@@ -137,7 +145,102 @@ impl Grifo {
         let (tx, rx) = std::sync::mpsc::channel();
         self.update_rx = Some(rx);
         self.update_text = "Comprobando…".into();
-        std::thread::spawn(move || { let _ = tx.send(backend::check_update()); });
+        std::thread::spawn(move || { let _ = tx.send(updater::check_latest()); });
+    }
+    /// Botón «Actualizar ahora» (y ensayo): descarga dentro de Grifo el
+    /// asset que toca según instalado/portable, verifica y al estar listo
+    /// lanza la instalación encima y cierra para que se reemplace.
+    pub fn start_update_download(&mut self, ensayo: bool, solo_instalador: bool) {
+        let Some(rel) = self.update_release.clone() else {
+            self.upd_state = updater::UpdState::Error("Primero comprueba si hay versión nueva.".into());
+            return;
+        };
+        let modo = updater::modo_actual();
+        // Ensayo y portable van por zip (ayudante temporal); instalado
+        // normal va por el instalador en modo --actualizar.
+        let por_zip = !solo_instalador && (ensayo || modo == updater::Modo::Portable);
+        if por_zip && modo == updater::Modo::Portable && !updater::carpeta_escribible(&updater::carpeta_actual()) {
+            self.upd_state = updater::UpdState::Error(
+                "Esta carpeta portable no se puede escribir, así que Grifo no puede reemplazarse aquí. Descarga el instalador aquí mismo y se instala en tu carpeta de usuario, sin navegador.".into());
+            return;
+        }
+        let asset = if por_zip { rel.portable.clone() } else { rel.installer.clone() };
+        let Some(asset) = asset else {
+            self.upd_state = updater::UpdState::Error(
+                "La release no trae el archivo que necesita esta copia de Grifo. No se instaló nada.".into());
+            return;
+        };
+        self.upd_ensayo = ensayo;
+        self.upd_solo_instalador = solo_instalador;
+        self.upd_cancel = Default::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.upd_rx = Some(rx);
+        self.upd_state = updater::UpdState::Downloading { done: 0, total: asset.size };
+        updater::descargar(asset, self.upd_cancel.clone(), tx);
+    }
+    pub fn cancel_update_download(&mut self) {
+        self.upd_cancel.store(true, Ordering::Relaxed);
+    }
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.update_rx {
+            if let Ok(check) = rx.try_recv() {
+                self.update_text = check.text;
+                self.update_url = if check.newer {
+                    check.release.as_ref().map(|r| r.page.clone())
+                } else { None };
+                self.update_release = check.release;
+                self.update_rx = None;
+            }
+        }
+        let mut eventos = Vec::new();
+        if let Some(rx) = &self.upd_rx {
+            while let Ok(ev) = rx.try_recv() { eventos.push(ev); }
+        }
+        for ev in eventos {
+            match ev {
+                updater::UpdEvent::Progress(done, total) =>
+                    self.upd_state = updater::UpdState::Downloading { done, total },
+                updater::UpdEvent::Verifying => self.upd_state = updater::UpdState::Verifying,
+                updater::UpdEvent::Cancelled => {
+                    self.upd_state = updater::UpdState::Cancelled;
+                    self.upd_rx = None;
+                }
+                updater::UpdEvent::Error(e) => {
+                    self.upd_state = updater::UpdState::Error(e);
+                    self.upd_rx = None;
+                }
+                updater::UpdEvent::Ready(archivo) => {
+                    self.upd_rx = None;
+                    let es_zip = archivo.extension().map(|x| x.eq_ignore_ascii_case("zip")).unwrap_or(false);
+                    let lanzado = if self.upd_solo_instalador {
+                        updater::lanzar_instalador_normal(&archivo)
+                    } else {
+                        updater::lanzar_instalacion(&archivo, es_zip)
+                    };
+                    match lanzado {
+                        Ok(()) => {
+                            self.upd_state = updater::UpdState::Installing;
+                            self.upd_close_at = Some(Instant::now() + Duration::from_millis(900));
+                        }
+                        Err(e) => self.upd_state = updater::UpdState::Error(e),
+                    }
+                }
+            }
+        }
+        if self.upd_state.busy() { ctx.request_repaint_after(Duration::from_millis(200)); }
+        if let Some(cuando) = self.upd_close_at {
+            if Instant::now() >= cuando {
+                // Cierre de verdad (no a la bandeja): el instalador espera
+                // a que este proceso salga para reemplazar y reabrir.
+                core::EXIT_REQ.store(true, Ordering::Relaxed);
+                crate::driver::stop();
+                core().save_all();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.upd_close_at = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
     }
     /// Copia el estado del motor para pintar este fotograma.
     fn sync(&mut self) {
@@ -495,7 +598,7 @@ impl Grifo {
         let key = (light, self.settings.accent, self.settings.motion, self.settings.compact);
         if key != self.style_key { self.style_key = key; th::apply_style(ctx); }
         // Actualizaciones
-        if let Some(rx) = &self.update_rx { if let Ok((t, u)) = rx.try_recv() { self.update_text = t; self.update_url = u; self.update_rx = None; } }
+        self.poll_update(ctx);
         if self.settings.check_updates && self.update_rx.is_none() && self.update_text == "Sin comprobar todavía." && self.started.elapsed() > Duration::from_millis(1500) { self.start_update_check(); }
         if self.autostart_real.is_none() && self.started.elapsed() > Duration::from_millis(800) {
             let real = system::autostart_enabled();
@@ -951,6 +1054,20 @@ impl eframe::App for Grifo {
 }
 
 fn main() -> eframe::Result {
+    // Ayudante de actualización portable/ensayo (copia temporal de Grifo):
+    // espera a que la copia en uso cierre, reemplaza y reabre.
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--aplicar-actualizacion") {
+            let (zip, dir, nombre, pid) = (
+                args.get(i + 1).cloned().unwrap_or_default(),
+                args.get(i + 2).cloned().unwrap_or_default(),
+                args.get(i + 3).cloned().unwrap_or_else(|| "Grifo.exe".into()),
+                args.get(i + 4).and_then(|p| p.parse().ok()).unwrap_or(0));
+            std::process::exit(updater::aplicar_zip(
+                std::path::Path::new(&zip), std::path::Path::new(&dir), &nombre, pid));
+        }
+    }
     // El mismo .exe renombrado a setup/uninstall actúa como instalador.
     if setup::should_run() { return setup::run(); }
     // Administrador sin pedirlo cada vez: el manifiesto ya eleva al abrir

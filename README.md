@@ -21,6 +21,10 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 - **Estadísticas** e **Historial** guardados por día en `~/.grifo` (JSON y CSV).
 - **Ajustes** reales en `~/.grifo/settings.json`: tema, acento, unidades, inicio con Windows,
   cerrar a la bandeja (icono con velocidad en vivo), comprobar actualizaciones.
+- **Actualizar dentro de Grifo**: al abrir avisa si hay versión nueva y el botón
+  «Actualizar ahora» descarga el instalador (o el zip portable), verifica tamaño
+  y firma sha256 contra GitHub e instala encima conservando ajustes y reglas,
+  sin abrir el navegador. Si algo falla a mitad, restaura la versión anterior.
 - **Paleta de comandos** (Ctrl+K) para saltar a secciones, apps y acciones.
 - **Ayuda y errores**: reportar un error o sugerir una mejora directo en GitHub.
 - Ventana con **borde fino** para no perderse sobre fondos parecidos y tamaño

@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.13";
+pub const VERSION: &str = "1.3.14";
 pub const UPDATE_REPO: &str = "kxxqva/grifo";
 
 #[derive(Clone, Default, Debug)]
@@ -1077,23 +1077,6 @@ pub fn spawn_worker() -> (Sender<Job>, Receiver<Vec<String>>) {
 // ===== Actualizaciones =====
 pub fn version_tuple(v: &str) -> Vec<u64> {
     v.trim().trim_start_matches('v').split('.').map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).map(|p| p.parse().unwrap_or(0)).collect()
-}
-pub fn check_update() -> (String, Option<String>) {
-    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
-    let mut c = Command::new("curl");
-    c.args(["-s", "-m", "8", "-H", "User-Agent: grifo", &url]);
-    quiet(&mut c);
-    if let Ok(out) = c.output() {
-        if let Ok(data) = serde_json::from_slice::<Value>(&out.stdout) {
-            let latest = data["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
-            let page = data["html_url"].as_str().map(String::from);
-            if !latest.is_empty() && version_tuple(&latest) > version_tuple(VERSION) {
-                return (format!("Hay versión nueva: v{latest}."), page);
-            }
-            if !latest.is_empty() { return ("Ya tienes la última versión.".into(), None); }
-        }
-    }
-    ("No pude consultar GitHub ahora.".into(), None)
 }
 
 // ===== Formato =====

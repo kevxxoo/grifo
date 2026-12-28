@@ -166,6 +166,17 @@ fn render() {
         app.page_since = std::time::Instant::now() - std::time::Duration::from_secs(5);
         app.expanded.insert("C:\\Program Files\\uTorrent\\uTorrent.exe".into());
         if let Ok(sp) = std::env::var("GRIFO_SETTINGS_PAGE") { app.settings_page = sp.parse().unwrap_or(0); }
+        if std::env::var("GRIFO_UPD_DEMO").is_ok() {
+            // Captura del apartado Actualizaciones con versión nueva y
+            // descarga al 62 % (render de auditoría, no foto en Windows).
+            app.update_text = "Hay versión nueva: v1.3.15.".into();
+            app.update_url = Some("https://github.com/kxxqva/grifo/releases/tag/v1.3.15".into());
+            app.update_release = Some(crate::updater::Release {
+                version: "1.3.15".into(),
+                page: "https://github.com/kxxqva/grifo/releases/tag/v1.3.15".into(),
+                installer: None, portable: None });
+            app.upd_state = crate::updater::UpdState::Downloading { done: 6_800_000, total: 10_974_208 };
+        }
         if std::env::var("GRIFO_PALETTE").is_ok() { app.palette = Some(crate::PaletteState { query: "es".into(), sel: 0, opened: std::time::Instant::now() - std::time::Duration::from_secs(5) }); }
         if std::env::var("GRIFO_DIALOG").is_ok() { app.dialog = Some(crate::Dialog::Rule(Rule { app: "uTorrent".into(), path: "C:\\Program Files\\uTorrent\\uTorrent.exe".into(), ul_kbps: 512, dl_kbps: 512, sched_on: true, ..Default::default() }, true)); }
         let w: f32 = std::env::var("GRIFO_W").ok().and_then(|v| v.parse().ok()).unwrap_or(1360.0);

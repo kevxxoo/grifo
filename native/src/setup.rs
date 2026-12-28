@@ -394,6 +394,90 @@ fn desinstalar(dir: PathBuf, tx: Tx) {
     paso(&tx, 1.0, "Desinstalado");
 }
 
+
+/// Modo --actualizar: lo lanza el propio Grifo tras descargar y verificar
+/// este instalador. Espera a que Grifo cierre, respalda la versión actual
+/// en %TEMP%, instala encima (ajustes y reglas en %USERPROFILE%\.grifo no
+/// se tocan) y reabre Grifo como administrador. Si algo falla a mitad,
+/// restaura el respaldo y reabre la versión anterior. Sin ventana ni
+/// terminal; el rastro queda en %TEMP%\grifo-actualizacion.log.
+fn actualizar_silencioso(dir: PathBuf, esperar_pid: u32, reabrir: PathBuf) -> i32 {
+    use std::io::Write;
+    let log = |msg: &str| {
+        let ruta = std::env::temp_dir().join("grifo-actualizacion.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(ruta) {
+            let _ = writeln!(f, "instalador --actualizar: {msg}");
+        }
+    };
+    log(&format!("esperando pid {esperar_pid} para instalar en {}", dir.display()));
+    #[allow(unused_variables)]
+    let inicio = Instant::now();
+    #[allow(unreachable_code)]
+    loop {
+        #[cfg(windows)]
+        {
+            let mut c = std::process::Command::new("tasklist");
+            c.args(["/FI", &format!("PID eq {esperar_pid}"), "/NH"]);
+            quiet(&mut c);
+            let vivo = c.output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).contains(&esperar_pid.to_string()))
+                .unwrap_or(false);
+            if !vivo { break; }
+        }
+        #[cfg(not(windows))]
+        break;
+        if inicio.elapsed() > Duration::from_secs(60) {
+            log("Grifo no cerró a tiempo; no se tocó nada.");
+            return 1;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    // Respaldo temporal de lo que se va a reemplazar.
+    let respaldo = std::env::temp_dir().join(format!("grifo-respaldo-{esperar_pid}"));
+    let _ = std::fs::remove_dir_all(&respaldo);
+    let _ = std::fs::create_dir_all(&respaldo);
+    let nombres = ["Grifo.exe", "WinDivert.dll", "WinDivert64.sys",
+        "LICENSE-WinDivert.txt", "LEEME-driver.txt", "uninstall.exe"];
+    let mut respaldados: Vec<&str> = Vec::new();
+    for nombre in nombres {
+        let origen = dir.join(nombre);
+        if origen.exists() && std::fs::copy(&origen, respaldo.join(nombre)).is_ok() {
+            respaldados.push(nombre);
+        }
+    }
+    let (tx, rx) = channel();
+    instalar(dir.clone(), tx);
+    let mut error: Option<String> = None;
+    while let Ok((_, _, r)) = rx.try_recv() {
+        if let Err(e) = r { error = Some(e); }
+    }
+    let exe = dir.join("Grifo.exe");
+    let bien = error.is_none() && exe.exists()
+        && std::fs::metadata(&exe).map(|m| m.len() as usize == PAYLOAD.len()).unwrap_or(false)
+        && dir.join("WinDivert.dll").exists() && dir.join("WinDivert64.sys").exists();
+    if bien {
+        log("actualización instalada; reabriendo Grifo.");
+        let _ = std::fs::remove_dir_all(&respaldo);
+        if abrir_grifo_como_admin(&reabrir).is_err() {
+            log("instalado, pero el UAC se canceló: abrir Grifo a mano.");
+        }
+        0
+    } else {
+        log(&format!("falló ({:?}); restaurando la versión anterior.", error));
+        for nombre in &respaldados {
+            let destino = dir.join(nombre);
+            let apartado = dir.join(format!("{nombre}.fallido"));
+            let _ = std::fs::remove_file(&apartado);
+            if destino.exists() { let _ = std::fs::rename(&destino, &apartado); }
+            let _ = std::fs::copy(respaldo.join(nombre), &destino);
+            let _ = std::fs::remove_file(&apartado);
+        }
+        let _ = abrir_grifo_como_admin(&reabrir);
+        1
+    }
+}
+
 impl Setup {
     fn arrancar(&mut self) {
         let (tx, rx) = channel();
@@ -681,7 +765,7 @@ pub fn should_run() -> bool {
     // nunca entra en instalador aunque lo renombren a "setup". Aquí solo
     // cuentan los argumentos explícitos.
     let args: Vec<String> = std::env::args().collect();
-    args.iter().any(|a| matches!(a.as_str(), "--install" | "--uninstall") || a.starts_with("--preview=") || a.starts_with("--shot="))
+    args.iter().any(|a| matches!(a.as_str(), "--install" | "--uninstall" | "--actualizar") || a.starts_with("--preview=") || a.starts_with("--shot="))
 }
 
 pub fn run() -> eframe::Result {
@@ -690,6 +774,15 @@ pub fn run() -> eframe::Result {
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase())).unwrap_or_default();
     let desinstalar_mode = args.iter().any(|a| a == "--uninstall") || exe_name.contains("uninstall");
     let dir = install_dir();
+    if args.iter().any(|a| a == "--actualizar") {
+        let valor = |flag: &str| args.iter().position(|a| a == flag)
+            .and_then(|i| args.get(i + 1)).cloned();
+        let dir = valor("--dir").map(PathBuf::from).unwrap_or(dir);
+        let pid: u32 = valor("--esperar-pid").and_then(|p| p.parse().ok()).unwrap_or(0);
+        let reabrir = valor("--reabrir").map(PathBuf::from)
+            .unwrap_or_else(|| dir.join("Grifo.exe"));
+        std::process::exit(actualizar_silencioso(dir, pid, reabrir));
+    }
     if args.iter().any(|a| a == "/S" || a == "--silent") {
         let (tx, rx) = channel();
         if desinstalar_mode { desinstalar(dir, tx); } else { instalar(dir, tx); }
