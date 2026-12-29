@@ -41,6 +41,18 @@ pub struct Settings {
     pub start_hidden: bool,
     pub close_to_tray: bool,
     pub tray_speed: bool,
+    pub tray_on: bool,      // icono en la bandeja junto al reloj
+    pub widget_on: bool,    // isla flotante: APAGADA por defecto (se activa en Ajustes › Widget); quien ya la activó conserva su elección
+    pub widget_total: usize, // 0 esta sesión, 1 hoy, 2 desde una fecha
+    pub widget_since: String, // fecha AAAA-MM-DD del total «desde»
+    pub widget_pos: Option<[f32; 2]>, // posición exacta de la isla
+    pub widget_size: usize, // antiguo: 0 pequeño, 1 mediano, 2 grande (solo para migrar)
+    #[serde(default)]
+    pub widget_scale: u32, // tamaño de la isla en % (50..=160); 0 = migrar desde widget_size
+    pub widget_opacity: u32, // 40..=100 (% de opacidad del cristal)
+    pub widget_glass: bool, // cristal translúcido de la isla o sólido
+    pub widget_top: bool,  // siempre encima de las demás ventanas
+    pub widget_style: usize, // estilo guardado de la versión anterior: 0 Liquid Glass, 1 Glint; la app es Glint siempre y este campo solo manda en el acabado de la isla, como antes
     pub check_updates: bool,
     pub limiter_on: bool,
     pub blocker_on: bool,
@@ -57,7 +69,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self { lang: 0, theme: 2, accent: 0, units: 0, motion: 0, compact: false, autostart: false, start_hidden: true,
-            close_to_tray: true, tray_speed: true, check_updates: true, limiter_on: true, blocker_on: true, prio_on: true,
+            close_to_tray: true, tray_speed: true, tray_on: true, widget_on: false,
+            widget_total: 1, widget_since: String::new(), widget_pos: None,
+            widget_size: 1, widget_scale: 100, widget_opacity: 92, widget_glass: true, widget_top: true, widget_style: 1,
+            check_updates: true, limiter_on: true, blocker_on: true, prio_on: true,
             blocker_mode: 0, exempt_system: true, stats_on: true, history_on: true, history_days: 30, notify_quota: true,
             hidden: Vec::new(), filters: Vec::new() }
     }
@@ -70,6 +85,15 @@ pub fn load_settings() -> Settings {
         let raw = std::fs::read_to_string(&p).unwrap_or_default();
         let mut s: Settings = serde_json::from_str(&raw).unwrap_or_default();
         if !raw.contains("\"lang\"") { s.lang = 0; }
+        // Migración del tamaño de la isla: pequeño/mediano/grande de
+        // versiones anteriores pasa a su porcentaje equivalente del
+        // deslizador (84/100/118 %); el cliente lo ajusta a su gusto.
+        if s.widget_scale == 0 { s.widget_scale = [84, 100, 118][s.widget_size.min(2)]; }
+        s.widget_scale = s.widget_scale.clamp(50, 160);
+        // El estilo guardado se conserva tal cual: manda solo en el
+        // acabado de la isla (visual de la versión anterior); la app
+        // principal es Glint opaco siempre.
+        s.widget_style = s.widget_style.min(1);
         return s;
     }
     // Migración desde v1.1 (accent.txt)
@@ -169,6 +193,7 @@ pub fn load_day(day: &str) -> DayStats {
     d
 }
 pub fn save_day(d: &DayStats) { if !d.day.is_empty() { write_json(sub("stats").join(format!("{}.json", d.day)), d) } }
+pub fn day_exists(day: &str) -> bool { sub("stats").join(format!("{day}.json")).exists() }
 
 // ---------------- Historial (CSV por día) ----------------
 #[derive(Clone, Debug, Default, PartialEq)]

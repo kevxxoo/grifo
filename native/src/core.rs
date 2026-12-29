@@ -31,6 +31,7 @@ pub struct Core {
     pub pending: Vec<(String, String)>, // (ruta, nombre) esperando "Preguntar"
     pub balloon: Option<(String, String)>,
     pub tray_tip: String,
+    widget_cache: Option<(usize, String, String, Instant, [u64; 2], bool)>,
     applied: HashMap<String, Eff>,
     names: HashMap<String, String>,
     seen: HashSet<String>,
@@ -63,7 +64,7 @@ impl Core {
             today: store::load_day(&now.day_key()),
             settings, rules, quotas: store::load_quotas(), known: store::load_known(),
             snap: Snapshot::default(), ring: VecDeque::new(), app_ring: HashMap::new(), notices: Vec::new(), pending: Vec::new(),
-            balloon: None, tray_tip: "Grifo".into(), applied: HashMap::new(), names: HashMap::new(), seen: HashSet::new(), hist_buf: Vec::new(),
+            balloon: None, tray_tip: "Grifo".into(), widget_cache: None, applied: HashMap::new(), names: HashMap::new(), seen: HashSet::new(), hist_buf: Vec::new(),
             jobs: None, last_save: Instant::now(), last_eval: Instant::now() - Duration::from_secs(60), started_clean: false,
             dirty_quotas: false, dirty_known: false,
         }
@@ -102,7 +103,10 @@ impl Core {
         self.quota_tick(&snap.apps, &now);
         if self.settings.history_on { self.log_connections(&snap, &now); }
         self.blocker_tick(&snap.apps, &now);
-        self.tray_tip = format!("Grifo · Bajada {} · Subida {}", backend::fmt_speed(snap.rx_bps, self.settings.units), backend::fmt_speed(snap.tx_bps, self.settings.units));
+        let (tlabel, ttot, _) = self.widget_totals();
+        self.tray_tip = format!("Grifo · Bajada {} · Subida {} · {} ↓ {} · ↑ {}",
+            backend::fmt_speed(snap.rx_bps, self.settings.units), backend::fmt_speed(snap.tx_bps, self.settings.units),
+            tlabel, backend::fmt_bytes(ttot[0]), backend::fmt_bytes(ttot[1]));
         self.snap = snap;
         self.reconcile(&now);
         if self.last_save.elapsed() > Duration::from_secs(30) { self.save_runtime(); }
@@ -281,9 +285,43 @@ impl Core {
         store::save_quotas(&self.quotas);
         self.force_eval();
     }
+    /// Total que muestra la isla y la bandeja según Ajustes: esta sesión,
+    /// hoy o desde la fecha elegida (suma de los JSON por día guardados).
+    /// Devuelve (etiqueta, [bajada, subida], hay datos guardados).
+    pub fn widget_totals(&mut self) -> (String, [u64; 2], bool) {
+        match self.settings.widget_total {
+            0 => ("Esta sesión".into(), [self.snap.session_rx, self.snap.session_tx], true),
+            2 => {
+                let since = self.settings.widget_since.trim().to_string();
+                let today = store::now().day_key();
+                if let Some((mode, s0, d0, at, tot, has)) = &self.widget_cache {
+                    if *mode == 2 && *s0 == since && *d0 == today && at.elapsed() < Duration::from_secs(30) {
+                        return (format!("Desde {since}"), *tot, *has);
+                    }
+                }
+                let (mut tot, mut has) = ([0u64; 2], false);
+                if let (Some(a), Some(b)) = (store::Now::parse_day(&since), store::Now::parse_day(&today)) {
+                    // Tope de cordura: 10 años de días.
+                    for n in a.max(b - 3660)..=b {
+                        let key = store::Now::key_of(n);
+                        if key == self.today.day {
+                            tot[0] += self.today.total[0]; tot[1] += self.today.total[1]; has = true;
+                        } else if store::day_exists(&key) {
+                            let d = store::load_day(&key);
+                            tot[0] += d.total[0]; tot[1] += d.total[1]; has = true;
+                        }
+                    }
+                }
+                self.widget_cache = Some((2, since.clone(), today, Instant::now(), tot, has));
+                (format!("Desde {since}"), tot, has)
+            }
+            _ => ("Hoy".into(), self.today.total, true),
+        }
+    }
     pub fn update_settings(&mut self, s: Settings) {
         let reeval = s.limiter_on != self.settings.limiter_on || s.blocker_on != self.settings.blocker_on || s.prio_on != self.settings.prio_on;
         self.settings = s;
+        backend::WIDGET_ON.store(self.settings.widget_on, Ordering::Relaxed);
         crate::i18n::set_lang(self.settings.lang);
         store::save_settings(&self.settings);
         if reeval { self.force_eval(); }

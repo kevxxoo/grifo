@@ -3,7 +3,7 @@
 ; Sin asistente de pasos: pulsar, instalar encima de la versión anterior y abrir.
 Unicode True
 !ifndef VERSION
-  !define VERSION "1.3.15"
+  !define VERSION "1.3.16"
 !endif
 Name "Grifo"
 Caption "Grifo ${VERSION}"

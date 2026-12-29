@@ -198,13 +198,13 @@ pub fn r(v: f32) -> Rounding { Rounding::same(v) }
 pub fn window_radius(ctx: &egui::Context) -> f32 {
     if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) { 0.0 } else { WINDOW_RADIUS }
 }
-/// Fondo exterior de la ventana: cristal chrome con esquinas Mac.
-/// Lo de dentro pinta transparente para no tapar las esquinas. El borde
-/// no va aquí: se pinta encima de todo al final (paint_window_border),
-/// para que ningún panel lo tape y no queden dos líneas.
+/// Fondo exterior de la ventana: chrome Glint opaco a ventana
+/// completa (el recorte Mac pone las esquinas redondas). Lo de dentro
+/// pinta transparente para no tapar las esquinas. El borde no va aquí:
+/// se pinta encima de todo al final (paint_window_border), para que
+/// ningún panel lo tape y no queden dos líneas.
 pub fn paint_window_background(p: &egui::Painter, rect: egui::Rect, radius: f32) {
-    let tk = t();
-    p.rect_filled(rect.shrink(0.5), radius, tk.chrome);
+    p.rect_filled(rect, radius, t().chrome);
 }
 /// Línea fina alrededor de toda la ventana, siguiendo las esquinas
 /// redondeadas, para que Grifo no se pierda sobre fondos parecidos
@@ -284,9 +284,9 @@ pub fn hover_in() -> f32 { 0.070 * times() }
 pub fn hover_out() -> f32 { 0.160 * times() }
 #[allow(dead_code)]
 pub fn fast() -> f32 { 0.110 * times() }
-pub fn base() -> f32 { 0.170 * times() }
+pub fn base() -> f32 { 0.160 * times() }
 #[allow(dead_code)]
-pub fn slow() -> f32 { 0.240 * times() }
+pub fn slow() -> f32 { 0.160 * times() }
 #[allow(dead_code)]
 pub const PRESS: f32 = 0.97;
 #[allow(dead_code)]
@@ -358,8 +358,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Name("semi".into()), semi);
     ctx.set_fonts(fonts);
 }
-pub fn font(size: f32) -> FontId { FontId::proportional(size) }
-pub fn semi(size: f32) -> FontId { FontId::new(size, FontFamily::Name("semi".into())) }
+/// Tamaños enteros: un 12,5/13,5 lógico se rasteriza a píxeles
+/// fraccionarios (y peor al 125/150 % de Windows) y la letra sale
+/// blanda. Redondear aquí mantiene medidas y pintura coherentes.
+pub fn font(size: f32) -> FontId { FontId::proportional(size.round().max(9.0)) }
+pub fn semi(size: f32) -> FontId { FontId::new(size.round().max(9.0), FontFamily::Name("semi".into())) }
 pub fn semi_family() -> FontFamily { FontFamily::Name("semi".into()) }
 pub fn has_semibold() -> bool { SEMIBOLD.load(Ordering::Relaxed) }
 

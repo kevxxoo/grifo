@@ -87,7 +87,7 @@ pub fn chip(ui: &mut Ui, text: &str, selected: bool, dot: Option<Color32>, count
     resp
 }
 
-/// Interruptor de Glint (36 × 20, pomo que se desliza en 170 ms).
+/// Interruptor de Glint (36 × 20, pomo que se desliza en 160 ms).
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let tk = t();
     let (rect, mut resp) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
@@ -175,8 +175,12 @@ pub fn number_field(ui: &mut Ui, salt: &str, v: &mut u64, width: f32, suffix: &s
 // ---------------- Tarjetas y filas de ajustes (settings/widgets.rs) ----------------
 pub fn card_frame() -> egui::Frame {
     let tk = t();
-    egui::Frame::none().fill(tk.card).rounding(th::r(th::RADIUS_LG)).stroke(Stroke::new(1.0_f32, tk.border))
+    egui::Frame::none().fill(tk.card)
+        .rounding(th::r(th::RADIUS_LG))
+        .stroke(Stroke::new(1.0_f32, tk.border))
 }
+/// Radio de tarjeta Glint (para sombras coherentes).
+pub fn card_radius() -> f32 { th::RADIUS_LG }
 /// Sección: título SM semibold encima de una tarjeta con filas separadas por líneas.
 pub fn section(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Rows)) {
     if !title.is_empty() {
@@ -308,7 +312,7 @@ pub fn menu_separator(ui: &mut Ui) {
     ui.painter().line_segment([pos2(r.left() + 4.0, r.center().y), pos2(r.right() - 4.0, r.center().y)], Stroke::new(1.0_f32, t().border));
 }
 
-/// Diálogo modal de Glint: velo oscuro, tarjeta flotante (radio 10, sombra flotante), entra en 170 ms.
+/// Diálogo modal de Glint: velo oscuro, tarjeta flotante (radio 10, sombra flotante), entra en 160 ms.
 /// Devuelve false si se cerró (Esc, clic fuera o X).
 pub fn dialog(ctx: &egui::Context, id: &str, title: &str, width: f32, add: impl FnOnce(&mut Ui) -> bool) -> bool {
     let tk = t();
@@ -436,7 +440,7 @@ pub fn stat_tile(ui: &mut Ui, width: f32, ic: Icon, title: &str, value: &str, su
             if !sub.is_empty() { label(ui, sub, th::XS, tk.muted_fg); }
         });
     });
-    let shapes: Vec<egui::Shape> = th::raised().iter().map(|s| egui::Shape::Rect(s.as_shape(resp.response.rect, Rounding::same(th::RADIUS_LG)))).collect();
+    let shapes: Vec<egui::Shape> = th::raised().iter().map(|s| egui::Shape::Rect(s.as_shape(resp.response.rect, Rounding::same(card_radius())))).collect();
     ui.painter().set(idx, egui::Shape::Vec(shapes));
 }
 /// Cabecera de tabla (texto XS apagado) sobre columnas de ancho fijo.

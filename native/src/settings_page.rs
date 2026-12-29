@@ -10,9 +10,10 @@ use crate::theme::{self as th, sp, t};
 use crate::{ConfirmAct, Dialog, Grifo};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Sense, Stroke, Ui, Vec2};
 
-pub const PAGES: [(&str, Icon, &str, &str); 10] = [
-    ("Apariencia", Icon::Palette, "Aspecto", "Tema, color de acento, animaciones, densidad y unidades"),
+pub const PAGES: [(&str, Icon, &str, &str); 11] = [
+    ("Apariencia", Icon::Palette, "Aspecto", "Tema, acento, animaciones y unidades"),
     ("General", Icon::Monitor, "Funcionamiento", "Inicio con Windows, bandeja y actualizaciones"),
+    ("Widget", Icon::AppWindow, "Funcionamiento", "Isla flotante: tamaño, opacidad y total"),
     ("Servicio", Icon::Power, "Funcionamiento", "Limitador, bloqueador y prioridades"),
     ("Bloqueador", Icon::Ban, "Funcionamiento", "Qué hacer con las apps nuevas"),
     ("Estadísticas", Icon::Chart, "Funcionamiento", "Qué se guarda y durante cuánto tiempo"),
@@ -22,19 +23,21 @@ pub const PAGES: [(&str, Icon, &str, &str); 10] = [
     ("Donar", Icon::Heart, "Grifo", "Apoya el proyecto con USDT"),
     ("Ayuda y errores", Icon::Info, "Grifo", "Reporta errores y sugiere mejoras en GitHub"),
 ];
-pub const UPDATES: usize = 7;
-pub const HELP: usize = 9;
+pub const UPDATES: usize = 8;
+pub const HELP: usize = 10;
 /// Índice de búsqueda: (sección, ajuste, palabras extra).
-const INDEX: [(usize, &str, &str); 28] = [
+const INDEX: [(usize, &str, &str); 34] = [
     (0, "Idioma", "language idioma español english chino 中文"), (0, "Tema", "claro oscuro sistema modo"), (0, "Color de acento", "color rosa azul windows"), (0, "Animaciones", "movimiento rapidas"),
     (0, "Densidad de las listas", "compacta filas"), (0, "Unidades de velocidad", "kbps mbps kb/s"),
     (1, "Abrir Grifo al iniciar Windows", "arranque inicio registro"), (1, "Empezar oculto en la bandeja", "minimizado"), (1, "Cerrar a la bandeja", "bandeja tray icono"),
     (1, "Velocidad en el icono de la bandeja", "tooltip"), (1, "Comprobar actualizaciones al abrir", "version"),
-    (2, "Limitador", "qos subida bajada driver windivert"), (2, "Bloqueador", "firewall"), (2, "Prioridades", "dscp"), (2, "Abrir como administrador", "admin permisos uac"),
-    (3, "Modo para apps nuevas", "preguntar denegar permitir ask"), (3, "Apps de Windows", "sistema excluir"),
-    (4, "Guardar estadísticas", "consumo"), (4, "Guardar historial", "conexiones csv"), (4, "Días que se conservan", "borrar antiguos"), (4, "Avisos de cuota", "notificacion"),
-    (5, "Carpeta de datos", "json configuracion"), (5, "Exportar configuración", "copia respaldo"), (6, "Licencias", "mit glint windivert lgpl driver"), (7, "Buscar actualizaciones", "version nueva"),
-    (9, "Reportar un error", "bug fallo github issue"), (9, "Sugerir una mejora", "idea sugerencia github"), (9, "Ver errores y mejoras", "github issues lista"),
+    (2, "Widget", "widget mini flotante siempre encima smooth isla"), (2, "Tamaño del widget", "pequeno mediano grande tamano"), (2, "Opacidad", "transparencia opacidad cristal"), (2, "Total de la isla", "sesion hoy fecha consumo"),
+    (1, "Icono en la bandeja", "bandeja reloj tray"), (2, "Fecha del total", "desde fecha"),
+    (3, "Limitador", "qos subida bajada driver windivert"), (3, "Bloqueador", "firewall"), (3, "Prioridades", "dscp"), (3, "Abrir como administrador", "admin permisos uac"),
+    (4, "Modo para apps nuevas", "preguntar denegar permitir ask"), (4, "Apps de Windows", "sistema excluir"),
+    (5, "Guardar estadísticas", "consumo"), (5, "Guardar historial", "conexiones csv"), (5, "Días que se conservan", "borrar antiguos"), (5, "Avisos de cuota", "notificacion"),
+    (6, "Carpeta de datos", "json configuracion"), (6, "Exportar configuración", "copia respaldo"), (7, "Licencias", "mit glint windivert lgpl driver"), (8, "Buscar actualizaciones", "version nueva"),
+    (10, "Reportar un error", "bug fallo github issue"), (10, "Sugerir una mejora", "idea sugerencia github"), (10, "Ver errores y mejoras", "github issues lista"),
 ];
 
 impl Grifo {
@@ -86,13 +89,14 @@ impl Grifo {
             match self.settings_page {
                 0 => self.s_apariencia(ui, &mut s),
                 1 => self.s_general(ui, &mut s),
-                2 => self.s_servicio(ui, &mut s),
-                3 => self.s_bloqueador(ui, &mut s),
-                4 => self.s_estadisticas(ui, &mut s),
-                5 => self.s_datos(ui),
-                6 => self.s_acerca(ui),
-                8 => donate_card(ui),
-                9 => self.s_ayuda(ui),
+                2 => self.s_widget(ui, &mut s),
+                3 => self.s_servicio(ui, &mut s),
+                4 => self.s_bloqueador(ui, &mut s),
+                5 => self.s_estadisticas(ui, &mut s),
+                6 => self.s_datos(ui),
+                7 => self.s_acerca(ui),
+                9 => donate_card(ui),
+                10 => self.s_ayuda(ui),
                 _ => self.s_actualizaciones(ui, &mut s),
             }
             if s != self.settings { core().update_settings(s); }
@@ -164,11 +168,69 @@ impl Grifo {
             else { core().notify("No pude cambiar el inicio con Windows.", true); }
         }
         kit::section(ui, "Bandeja", |rows| {
+            rows.switch_row("Icono en la bandeja", "Junto al reloj; clic para abrir y clic derecho para el menú", &mut s.tray_on);
             rows.switch_row("Cerrar a la bandeja", "La X oculta la ventana; Grifo sigue midiendo y aplicando reglas", &mut s.close_to_tray);
-            rows.switch_row("Velocidad en el icono de la bandeja", "Al pasar el ratón se ve la bajada y la subida", &mut s.tray_speed);
-            rows.note("Clic en el icono para abrir Grifo; clic derecho para pausar motores o salir del todo.");
+            rows.switch_row("Velocidad en el icono de la bandeja", "Al pasar el ratón se ve la bajada, la subida y el total", &mut s.tray_speed);
+            rows.note("Clic en el icono para abrir Grifo; clic derecho para mostrar u ocultar la isla, pausar motores o salir del todo.");
         });
         kit::section(ui, "Actualizaciones", |rows| { rows.switch_row("Comprobar actualizaciones al abrir", "Consulta las versiones publicadas en GitHub", &mut s.check_updates); });
+    }
+
+    fn s_widget(&mut self, ui: &mut Ui, s: &mut store::Settings) {
+        // Vista previa en vivo de la isla con el tema y opciones actuales.
+        kit::section(ui, "Widget", |rows| {
+            rows.full(|ui| {
+                let style = crate::widget::IslandStyle::from_settings(s);
+                let pill = crate::widget::island_pill_size(style.scale, 1.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), pill.y + 28.0), Sense::hover());
+                let bg = if style.light { Color32::from_rgb(214, 228, 244) } else { Color32::from_rgb(12, 26, 46) };
+                ui.painter().rect_filled(rect, th::RADIUS_LG, bg);
+                let clip = ui.painter().with_clip_rect(rect);
+                for i in 0..3 {
+                    clip.circle_filled(pos2(rect.right() - 70.0 - i as f32 * 60.0, rect.top() + 20.0 + i as f32 * 18.0),
+                        62.0 - i as f32 * 14.0, Color32::from_rgba_unmultiplied(20, 130, 190, if style.light { 36 } else { 30 }));
+                }
+                // Vista previa con los MISMOS datos en vivo que la isla y
+                // Actividad (nada de cifras de ejemplo que no coinciden).
+                let (label, total, has) = crate::core::core().widget_totals();
+                let d = crate::widget::IslandData { rx_bps: self.snap.rx_bps, tx_bps: self.snap.tx_bps, units: s.units,
+                    total_label: label, total, total_has_data: has };
+                let prect = Rect::from_center_size(rect.center(), pill);
+                crate::widget::paint_island_styled(ui.painter(), prect, &d, 1.0, self.logo.as_ref(), style);
+            });
+            rows.switch_row("Widget", "Isla flotante de cristal con la bajada y la subida en vivo, sin abrir Grifo", &mut s.widget_on);
+            rows.row("Tamaño del widget", "Desliza y escoge el tamaño que quieras, de 50 % a 160 %; aplica al instante", |ui| {
+                ui.horizontal(|ui| {
+                    let mut pct = crate::widget::widget_scale_pct(s) as i32;
+                    if ui.add(egui::Slider::new(&mut pct, 50..=160).show_value(false)).changed() {
+                        s.widget_scale = pct.clamp(50, 160) as u32;
+                    }
+                    kit::label(ui, format!("{} %", crate::widget::widget_scale_pct(s)), th::SM, t().foreground);
+                });
+            });
+            rows.row("Opacidad", "Cuánto se transparenta el cristal", |ui| {
+                ui.horizontal(|ui| {
+                    let mut op = s.widget_opacity as i32;
+                    if ui.add(egui::Slider::new(&mut op, 40..=100).show_value(false)).changed() {
+                        s.widget_opacity = op.clamp(40, 100) as u32;
+                    }
+                    kit::label(ui, format!("{} %", s.widget_opacity), th::SM, t().foreground);
+                });
+            });
+            rows.switch_row("Cristal translúcido", "Deja ver lo que hay detrás de la isla; apagado, sólido", &mut s.widget_glass);
+            rows.switch_row("Siempre encima", "La isla flota sobre las demás ventanas", &mut s.widget_top);
+        });
+        kit::section(ui, "Total de la isla", |rows| {
+            rows.row("Total de la isla", "Lo que se ve al pasar el ratón por encima de la isla", |ui| {
+                kit::segmented(ui, &mut s.widget_total, &["Esta sesión", "Hoy", "Desde una fecha"]);
+            });
+            if s.widget_total == 2 {
+                rows.row("Fecha del total", "Formato AAAA-MM-DD; suma los días guardados desde esa fecha", |ui| {
+                    kit::field(ui, &mut s.widget_since, "2026-12-01", 130.0, None);
+                });
+            }
+            rows.note("Arrástrala a cualquier parte de la pantalla: recuerda su posición. Doble clic abre Grifo; clic izquierdo o derecho abre el menú con «Cerrar isla». Si apagas el widget, lo vuelves a encender aquí o desde el icono de la bandeja. El cristal sigue el tema claro u oscuro de Grifo.");
+        });
     }
 
     fn s_servicio(&mut self, ui: &mut Ui, s: &mut store::Settings) {
@@ -267,6 +329,9 @@ impl Grifo {
             rows.note("El límite de bajada usa WinDivert 2.2.2, driver firmado de terceros incluido junto a Grifo (WinDivert.dll + WinDivert64.sys), bajo licencia LGPLv3. Solo captura cuando hay un límite de bajada activo y Grifo corre como administrador. Con VPN de adaptador virtual (WireGuard, Lightway sin Turbo, OpenVPN…) frena dentro del túnel, por aplicación, sin frenar el resto de la VPN; si tu VPN no crea adaptador virtual (ej. Lightway Turbo), el diagnóstico en ~/.grifo/driver-vpn.log dice si los flujos casan. La licencia completa va en LICENSE-WinDivert.txt junto al programa.");
             rows.row("WinDivert", "reqrypt.org/windivert · LGPLv3", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://reqrypt.org/windivert.html"); } });
             rows.note("Interfaz hecha con egui/eframe (MIT/Apache-2.0). Fuente Segoe UI de Windows, leída del sistema (no se incluye).");
+            rows.note("La pastilla de la isla flotante conserva su acabado de cristal (tinte translúcido neutro con brillo y borde de luz, técnica de Muelle, github.com/crafter-station/Muelle, MIT): es una ventana nativa con transparencia real por píxel, sin desenfoque del fondo, y su muelle sigue el enfoque de Smooth (github.com/fursonek/smooth, GPL-3.0; sus crates motion/shapes/compose son MIT/Apache-2.0, sin copiar su código). La ventana principal es Glint opaco de siempre. Grifo sigue MIT.");
+            rows.row("Muelle", "github.com/crafter-station/Muelle · MIT", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/crafter-station/Muelle"); } });
+            rows.row("Smooth", "github.com/fursonek/smooth · GPL-3.0 (motion/shapes/compose MIT/Apache-2.0)", |ui| { if kit::button(ui, Btn::Secondary, Some(Icon::ArrowRight), "Abrir").clicked() { system::open_url("https://github.com/fursonek/smooth"); } });
         });
         donate_card(ui);
     }
@@ -406,7 +471,9 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.";
 
-const CHANGELOG: [(&str, &str); 7] = [
+const CHANGELOG: [(&str, &str); 9] = [
+    ("Visual Glint", "La ventana principal vuelve al Glint plano de siempre; la isla píldora queda tal cual"),
+    ("Isla flotante y bandeja", "Pastilla de cristal siempre encima, movible a cualquier parte, con total al pasar el ratón; icono junto al reloj con velocidades y total"),
     ("Idiomas", "Español, English y 中文 en Ajustes › Apariencia, al instante"),
     ("Actualizar dentro de Grifo", "Botón Actualizar ahora: descarga, verifica sha256 e instala encima sin navegador"),
     ("Límite de bajada real", "Driver incluido en el instalador; frena por aplicación también con VPN puesta"),

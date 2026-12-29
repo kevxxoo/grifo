@@ -528,7 +528,7 @@ impl Setup {
             ui.set_opacity(entrada);
             let full = ui.max_rect();
             let p = ui.painter().clone();
-            // Ventana Mac: esquinas redondas reales, cristal chrome y borde.
+            // Ventana Mac: esquinas redondas reales, chrome Glint y borde.
             th::paint_window_background(&p, full, th::window_radius(ctx));
             // Cabecera como la del programa: logo, nombre y puntos de ventana.
             let bar = Rect::from_min_size(full.min, vec2(full.width(), th::HEADER_H));
@@ -752,7 +752,7 @@ impl Setup {
 }
 
 impl eframe::App for Setup {
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { let c = th::t().chrome; [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0] }
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         th::apply_mac_corners(frame, ctx);
         self.pintar(ctx);

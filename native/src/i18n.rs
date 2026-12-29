@@ -6,7 +6,7 @@
 //! se muestra tal cual.
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 pub const ES: usize = 0;
 pub const EN: usize = 1;
@@ -35,26 +35,54 @@ pub fn tr(s: &str) -> &str {
 
 /// Traduce un texto ya formateado: primero exacto; si no, casa plantillas del
 /// catálogo con huecos y rellena la traducción con los valores capturados.
+/// Plantillas con huecos, precalculadas una vez con su prefijo literal:
+/// casar contra todo el catálogo en cada fotograma (cientos de textos
+/// dinámicos × animación a 60 fps) trababa el cambio de idioma.
+fn templates() -> &'static Vec<(&'static str, &'static str, &'static str, usize)> {
+    static T: OnceLock<Vec<(&'static str, &'static str, &'static str, usize)>> = OnceLock::new();
+    T.get_or_init(|| DICT.iter().filter(|(es, _, _)| es.contains('{'))
+        .map(|(es, en, zh)| (*es, *en, *zh, es.split('{').map(|p| p.chars().count()).sum())).collect())
+}
+/// Caché de textos dinámicos ya traducidos (clave: idioma + texto).
+/// Sin esto, cada repintado de la animación re-casaba plantillas.
+fn dyn_cache() -> &'static Mutex<HashMap<(usize, String), String>> {
+    static C: OnceLock<Mutex<HashMap<(usize, String), String>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(HashMap::new()))
+}
 pub fn tr_dyn(s: &str) -> String {
-    if lang() == ES { return s.to_string(); }
+    let l = lang();
+    if l == ES { return s.to_string(); }
     let e = tr(s);
     if e != s { return e.to_string(); }
+    if let Ok(c) = dyn_cache().lock() {
+        if let Some(v) = c.get(&(l, s.to_string())) { return v.clone(); }
+    }
     // La plantilla más específica (más texto literal) manda: «Bajada {}
     // Subida {}» gana a «Bajada {}» para no dejar media frase en español.
+    // Prefiltro barato: el prefijo literal antes del primer hueco debe
+    // casar el inicio del texto (o el sufijo el final si empieza por hueco).
     let mut best: Option<(usize, &str, Vec<String>)> = None;
-    for (es, en, zh) in DICT {
-        if !es.contains('{') { continue; }
+    for (es, en, zh, literal) in templates() {
+        let pre = es.split('{').next().unwrap_or("");
+        if !pre.is_empty() && !s.starts_with(pre) { continue; }
+        if pre.is_empty() {
+            let suf = es.rsplit('}').next().unwrap_or("");
+            if !suf.is_empty() && !s.ends_with(suf) { continue; }
+        }
+        if best.as_ref().map(|(b, _, _)| *literal <= *b).unwrap_or(false) { continue; }
         if let Some(vals) = match_template(es, s) {
-            let literal: usize = es.split('{').map(|p| p.chars().count()).sum();
-            if best.as_ref().map(|(l, _, _)| literal > *l).unwrap_or(true) {
-                best = Some((literal, if lang() == EN { en } else { zh }, vals));
-            }
+            best = Some((*literal, if l == EN { en } else { zh }, vals));
         }
     }
-    match best {
+    let out = match best {
         Some((_, tpl, vals)) => fill_template(tpl, &vals),
         None => s.to_string(),
+    };
+    if let Ok(mut c) = dyn_cache().lock() {
+        if c.len() > 4096 { c.clear(); }
+        c.insert((l, s.to_string()), out.clone());
     }
+    out
 }
 
 /// Casa `tpl` (con huecos `{...}`) contra `s`; devuelve los valores capturados.

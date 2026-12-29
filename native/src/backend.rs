@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "1.3.15";
+pub const VERSION: &str = "1.3.16";
 pub const UPDATE_REPO: &str = "kxxqva/grifo";
 
 #[derive(Clone, Default, Debug)]
@@ -92,6 +92,9 @@ pub static ETW_OK: AtomicBool = AtomicBool::new(false);
 /// La ventana está visible (no minimizada ni en bandeja). Como Glint: sin
 /// ventana no hay repintado y la medición baja a ritmo de fondo.
 pub static UI_VISIBLE: AtomicBool = AtomicBool::new(true);
+/// La isla flotante está encendida: la medición sigue a 1 s aunque la
+/// ventana principal esté oculta, para que la isla se vea en vivo.
+pub static WIDGET_ON: AtomicBool = AtomicBool::new(true);
 fn etw_drain() -> HashMap<u32, [u64; 4]> { ETW_BYTES.lock().map(|mut g| g.take().unwrap_or_default()).unwrap_or_default() }
 
 #[cfg(windows)]
@@ -998,7 +1001,8 @@ pub fn spawn_snapshot_thread(sink: impl Fn(Snapshot) + Send + 'static) {
             sink(snap);
             // Ritmo: 1 s visible, 5 s en bandeja/minimizado. El ciclo nativo
             // tarda milisegundos, así que el hilo duerme casi todo el tiempo.
-            let period = if UI_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) { 1000 } else { 5000 };
+            let period = if UI_VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+                || WIDGET_ON.load(std::sync::atomic::Ordering::Relaxed) { 1000 } else { 5000 };
             let spent = started.elapsed().as_millis() as u64;
             if spent < period { std::thread::sleep(Duration::from_millis(period - spent)); }
         }

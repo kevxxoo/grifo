@@ -13,6 +13,7 @@ fn main() {
     println!("cargo:rerun-if-changed=grifo.rc");
     println!("cargo:rerun-if-changed=grifo-admin.rc");
     println!("cargo:rerun-if-changed=grifo.manifest");
+    println!("cargo:rerun-if-changed=grifo-setup.manifest");
     println!("cargo:rerun-if-changed=../assets/logo-grifo.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // Solo el programa pide administrador (un UAC al abrir, medición ETW

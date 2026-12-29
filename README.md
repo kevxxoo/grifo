@@ -25,6 +25,19 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
   «Actualizar ahora» descarga el instalador (o el zip portable), verifica tamaño
   y firma sha256 contra GitHub e instala encima conservando ajustes y reglas,
   sin abrir el navegador. Si algo falla a mitad, restaura la versión anterior.
+- **Visual Glint** opaca de siempre, en claro y oscuro, con el acento
+  que elijas solo en los detalles.
+- **Isla flotante y bandeja** (issue #13): pastilla de cristal siempre
+  encima, estilo Smooth, con bajada y subida en vivo sin abrir Grifo. Se
+  arrastra a cualquier parte de la pantalla y recuerda su posición; al
+  pasar el ratón se expande con el total (esta sesión, hoy o desde una
+  fecha, en Ajustes › Widget, con tamaño con deslizador de 50 % a 160 %, opacidad y cristal
+  translúcido). Ventana nativa de Windows
+  con transparencia real por píxel: solo la pastilla, sin caja.
+  El cristal sigue el tema claro u oscuro. Doble clic abre Grifo; clic
+  izquierdo o derecho abre el menú con «Cerrar isla». Icono en la bandeja
+  junto al reloj con velocidades y total, y menú para mostrar u ocultar
+  la isla.
 - **Idiomas**: Español, English y 中文 (chino simplificado) en Ajustes ›
   Apariencia › Idioma. Cambia al instante, se guarda y también traduce el
   instalador y el menú de la bandeja. La primera instalación detecta el
@@ -47,6 +60,19 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
   ExpressVPN Lightway Turbo no crea adaptador virtual y puede no mapear
   por app: usa WireGuard o Lightway sin Turbo. Diagnóstico en
   `~/.grifo/driver-vpn.log`.
+
+## Créditos
+- Diseño portado de [Glint](https://github.com/shadijhade/glint) (MIT).
+- Acabado de cristal de la pastilla de la isla: tinte translúcido
+  neutro con brillo y borde de luz, técnica de
+  [Muelle](https://github.com/crafter-station/Muelle) (MIT, © 2026
+  Muelle contributors) reimplementada en el bitmap de la isla; ver
+  `NOTICE`.
+- Isla flotante estilo [Smooth](https://github.com/fursonek/smooth): el
+  programa es GPL-3.0 y su código de ventana no se copia; sus crates
+  `motion`/`shapes`/`compose` son MIT/Apache-2.0 y el muelle de la isla
+  sigue ese enfoque, reimplementado en Grifo.
+- Driver de bajada: WinDivert 2.2.2 (LGPLv3), firmado, incluido.
 
 ## Donar / Donate
 USDT (BEP20 / BNB Smart Chain): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`

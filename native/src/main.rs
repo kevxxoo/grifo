@@ -9,6 +9,7 @@ mod core;
 mod driver;
 mod i18n;
 mod icons;
+mod island_native;
 mod kit;
 mod pages;
 mod settings_page;
@@ -17,6 +18,7 @@ mod store;
 mod system;
 mod theme;
 mod updater;
+mod widget;
 #[cfg(test)]
 mod tests;
 
@@ -111,6 +113,18 @@ pub struct Grifo {
     pub icons: HashMap<String, Option<egui::TextureHandle>>, pub logo: Option<egui::TextureHandle>,
     pub started: Instant, pub autostart_real: Option<bool>, pub sys_light: Option<bool>, pub last_sys_check: Instant,
     pub fonts_ready: bool, pub demo_seen: bool, pub last_seq: u64, pub style_key: (bool, usize, usize, bool), pub snoozed: Vec<String>, pub expanded: std::collections::HashSet<String>,
+    pub was_minimized: bool, pub restore_frames: u8,
+}
+
+/// ¿Debe pintarse la interfaz en este fotograma? Al minimizar se marca
+/// oculta para ahorrar CPU; al restaurar (barra de tareas, bandeja, isla)
+/// hay que volver a marcarla visible o el fotograma sale vacío y la
+/// ventana queda gris sin interfaz (bug foto de Kevin 2026-12-29).
+/// Devuelve (visible, forzar_repintado).
+pub fn ventana_visible(minimized: bool, was_minimized: bool, focused: bool, ui_visible: bool) -> (bool, bool) {
+    if minimized { return (false, false); }
+    if was_minimized || focused { return (true, !ui_visible || was_minimized); }
+    (ui_visible, false)
 }
 
 impl Grifo {
@@ -128,7 +142,8 @@ impl Grifo {
             upd_cancel: Default::default(), upd_ensayo: false, upd_confirm_ensayo: false,
             upd_solo_instalador: false, upd_close_at: None,
             icons: HashMap::new(), logo: None, started: Instant::now(), autostart_real: None, sys_light: system::system_light(),
-            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, last_seq: u64::MAX, style_key: (false, usize::MAX, usize::MAX, false), snoozed: Vec::new(), expanded: Default::default() }
+            last_sys_check: Instant::now(), fonts_ready: false, demo_seen: false, last_seq: u64::MAX, style_key: (false, usize::MAX, usize::MAX, false), snoozed: Vec::new(), expanded: Default::default(),
+            was_minimized: false, restore_frames: 0 }
     }
     pub fn go(&mut self, p: Page) {
         if p == self.page { return; }
@@ -608,7 +623,16 @@ impl Grifo {
             if real != self.settings.autostart && cfg!(windows) { let mut s = self.settings.clone(); s.autostart = real; core().update_settings(s); }
         }
         // Bandeja
-        if core::SHOW_REQ.swap(false, Ordering::Relaxed) { crate::backend::UI_VISIBLE.store(true, Ordering::Relaxed); ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true)); ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
+        if core::SHOW_REQ.swap(false, Ordering::Relaxed) {
+            crate::backend::UI_VISIBLE.store(true, Ordering::Relaxed);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // Repintado completo al mostrar: la superficie puede venir
+            // vacía tras estar oculta/minimizada.
+            self.restore_frames = 3;
+            ctx.request_repaint();
+        }
         if ctx.input(|i| i.viewport().close_requested()) && self.settings.close_to_tray && cfg!(windows) && !core::EXIT_REQ.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false)); crate::backend::UI_VISIBLE.store(false, Ordering::Relaxed);
@@ -619,9 +643,26 @@ impl Grifo {
         // Sin bucle de repintado: el siguiente fotograma llega con la
         // instantánea nueva o con interacción/animación de egui. Solo se
         // programa despertar para avisos que caducan y chequeos diferidos.
-        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        crate::backend::UI_VISIBLE.store(!minimized, Ordering::Relaxed);
-        if minimized { ctx.request_repaint_after(Duration::from_secs(5)); return; }
+        let (minimized, focused) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.minimized.unwrap_or(false), v.focused.unwrap_or(false))
+        });
+        // Restaurar desde minimizada (barra de tareas) o recuperar el foco
+        // vuelve a marcar la interfaz visible y fuerza repintado completo;
+        // sin esto el fotograma salía vacío y la ventana quedaba gris.
+        let (visible, forzar) = ventana_visible(minimized, self.was_minimized, focused,
+            crate::backend::UI_VISIBLE.load(Ordering::Relaxed));
+        crate::backend::UI_VISIBLE.store(visible, Ordering::Relaxed);
+        if forzar { self.restore_frames = 3; }
+        self.was_minimized = minimized;
+        if self.restore_frames > 0 { self.restore_frames -= 1; ctx.request_repaint(); }
+        // Isla flotante siempre encima, también con Grifo en la bandeja.
+        crate::island_native::ensure_started();
+        if minimized || !visible {
+            if self.settings.widget_on { ctx.request_repaint_after(Duration::from_secs(1)); }
+            else { ctx.request_repaint_after(Duration::from_secs(5)); }
+            return;
+        }
         if !self.notices.is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
         else if self.started.elapsed() < Duration::from_secs(3) { ctx.request_repaint_after(Duration::from_millis(400)); }
 
@@ -737,7 +778,7 @@ impl Grifo {
     fn rail_meter(&mut self, ui: &mut egui::Ui) {
         let tk = t();
         let w = ui.available_width();
-        egui::Frame::none().fill(if tk.dark { alpha(Color32::WHITE, 0.03) } else { alpha(Color32::WHITE, 0.6) }).rounding(th::r(th::RADIUS_LG))
+        egui::Frame::none().fill(if tk.dark { alpha(Color32::WHITE, 0.03) } else { alpha(Color32::WHITE, 0.6) }).rounding(th::r(kit::card_radius()))
             .stroke(Stroke::new(1.0_f32, tk.border)).inner_margin(egui::Margin::same(sp(3.0))).show(ui, |ui| {
                 ui.set_width(w - sp(6.0));
                 ui.vertical(|ui| {
@@ -1052,10 +1093,25 @@ impl eframe::App for Grifo {
         self.frame(ctx);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { crate::driver::stop(); core().save_all(); }
-    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] { t().chrome.to_normalized_gamma_f32() }
+    fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
+        // Ventana principal opaca Glint: el clear es el chrome del tema
+        // (la isla es otra ventana nativa, no depende de este clear).
+        let c = th::t().chrome;
+        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
+    }
 }
 
 fn main() -> eframe::Result {
+    // DPI por monitor V2 también en runtime (cinturón y tirantes con el
+    // manifiesto): sin conciencia DPI, Windows estira la ventana como
+    // bitmap al 125/150 % y todo el texto sale borroso. Debe ir antes
+    // de crear cualquier ventana; si el manifiesto ya lo fijó, la
+    // llamada falla sin efecto y no pasa nada.
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     // Ayudante de actualización portable/ensayo (copia temporal de Grifo):
     // espera a que la copia en uso cierre, reemplaza y reabre.
     {
@@ -1085,12 +1141,21 @@ fn main() -> eframe::Result {
     let settings = core().settings.clone();
     i18n::set_lang(settings.lang);
     th::set_windows_accent(system::windows_accent());
-    core::start(|| { if crate::backend::UI_VISIBLE.load(Ordering::Relaxed) { if let Some(c) = CTX.get() { c.request_repaint(); } } });
+    crate::backend::WIDGET_ON.store(settings.widget_on, Ordering::Relaxed);
+    core::start(|| {
+        if crate::backend::UI_VISIBLE.load(Ordering::Relaxed) || crate::backend::WIDGET_ON.load(Ordering::Relaxed) {
+            if let Some(c) = CTX.get() { c.request_repaint(); }
+        }
+    });
     system::spawn_tray();
     let hidden = tray_start && settings.start_hidden && cfg!(windows);
+    if hidden { crate::backend::UI_VISIBLE.store(false, Ordering::Relaxed); }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 860.0]).with_min_inner_size([1020.0, 640.0])
-            .with_decorations(false).with_resizable(true) // sin transparencia: la región Mac recorta y DWM no compone sin freno
+            .with_decorations(false).with_resizable(true)
+            // Ventana opaca Glint de siempre, sin backdrop ni acrílico;
+            // las esquinas Mac las recorta la región nativa.
+            .with_transparent(false)
             .with_title("Grifo").with_visible(!hidden)
             .with_icon(decode_logo().map(|(w, h, rgba)| std::sync::Arc::new(egui::IconData { rgba, width: w, height: h })).unwrap_or_default()),
         ..Default::default()

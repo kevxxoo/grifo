@@ -156,7 +156,9 @@ mod tray {
     const ID_LIMITER: usize = 2;
     const ID_BLOCKER: usize = 3;
     const ID_PRIO: usize = 4;
+    const ID_WIDGET: usize = 5;
     const ID_EXIT: usize = 9;
+    static TRAY_ADDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static mut TASKBAR_CREATED: u32 = 0;
 
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -179,9 +181,22 @@ mod tray {
         nid.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
         if nid.hIcon.is_null() { nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION); }
         copy(&mut nid.szTip, "Grifo");
-        Shell_NotifyIconW(NIM_ADD, &nid);
+        if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+            TRAY_ADDED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    unsafe fn remove(hwnd: HWND) {
+        let nid = data(hwnd);
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        TRAY_ADDED.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     unsafe fn update(hwnd: HWND) {
+        // Interruptor de Ajustes: sin icono en la bandeja si el usuario lo apaga.
+        if !core().settings.tray_on {
+            if TRAY_ADDED.load(std::sync::atomic::Ordering::Relaxed) { remove(hwnd); }
+            return;
+        }
+        if !TRAY_ADDED.load(std::sync::atomic::Ordering::Relaxed) { add(hwnd); }
         let (tip, balloon, show) = { let mut c = core(); (c.tray_tip.clone(), c.balloon.take(), c.settings.tray_speed) };
         let mut nid = data(hwnd);
         nid.uFlags = NIF_TIP;
@@ -215,6 +230,8 @@ mod tray {
     }
     pub fn show_main() {
         SHOW_REQ.store(true, Ordering::Relaxed);
+        crate::backend::UI_VISIBLE.store(true, Ordering::Relaxed);
+        if let Some(ctx) = crate::CTX.get() { ctx.request_repaint(); }
         let h = main_window();
         if !h.is_null() {
             unsafe {
@@ -224,13 +241,14 @@ mod tray {
         }
     }
     unsafe fn menu(hwnd: HWND) {
-        let (lim, blk, pri) = { let c = core(); (c.settings.limiter_on, c.settings.blocker_on, c.settings.prio_on) };
+        let (lim, blk, pri, isla) = { let c = core(); (c.settings.limiter_on, c.settings.blocker_on, c.settings.prio_on, c.settings.widget_on) };
         let m = CreatePopupMenu();
         let item = |id: usize, text: &str, checked: bool| {
             let w = wide(crate::i18n::tr(text));
             AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED }, id, w.as_ptr());
         };
         item(ID_OPEN, "Abrir Grifo", false);
+        item(ID_WIDGET, "Isla flotante", isla);
         AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
         item(ID_LIMITER, "Limitador", lim);
         item(ID_BLOCKER, "Bloqueador", blk);
@@ -245,10 +263,11 @@ mod tray {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         match cmd as usize {
             ID_OPEN => show_main(),
-            ID_LIMITER | ID_BLOCKER | ID_PRIO => {
+            ID_LIMITER | ID_BLOCKER | ID_PRIO | ID_WIDGET => {
                 let mut c = core();
                 let mut s = c.settings.clone();
-                match cmd as usize { ID_LIMITER => s.limiter_on = !s.limiter_on, ID_BLOCKER => s.blocker_on = !s.blocker_on, _ => s.prio_on = !s.prio_on }
+                match cmd as usize { ID_LIMITER => s.limiter_on = !s.limiter_on, ID_BLOCKER => s.blocker_on = !s.blocker_on,
+                    ID_WIDGET => s.widget_on = !s.widget_on, _ => s.prio_on = !s.prio_on }
                 c.update_settings(s);
                 drop(c);
                 if let Some(ctx) = crate::CTX.get() { ctx.request_repaint(); }
@@ -329,6 +348,14 @@ mod tray {
         });
     }
 }
+/// Muestra y trae al frente la ventana principal SIEMPRE, también
+/// minimizada u oculta en bandeja: ShowWindow nativo + foco, sin
+/// depender de que eframe ejecute un fotograma (con la ventana oculta
+/// no lo hace y la petición se perdía: bug de «Abrir Grifo» en la isla).
+#[cfg(windows)]
+pub fn show_main_window() { tray::show_main(); }
+#[cfg(not(windows))]
+pub fn show_main_window() { crate::core::SHOW_REQ.store(true, std::sync::atomic::Ordering::Relaxed); }
 #[cfg(windows)]
 pub fn spawn_tray() { tray::spawn(); }
 #[cfg(not(windows))]
