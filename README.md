@@ -1,8 +1,9 @@
 # Grifo
 
 [![Descargar Grifo para Windows](https://img.shields.io/badge/%E2%AC%87_Descargar_Grifo_para_Windows-0ea5e9?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/kxxqva/grifo/releases/latest)
+[![Donar ☕](https://img.shields.io/badge/%E2%98%95_Donar-c83e2d?style=for-the-badge)](https://kxxshop.dpdns.org/donar/)
 
-**[⬇ Descargar Grifo para Windows](https://github.com/kxxqva/grifo/releases/latest)** · [Todas las versiones](https://github.com/kxxqva/grifo/releases)
+**[⬇ Descargar Grifo para Windows](https://github.com/kxxqva/grifo/releases/latest)** · [Todas las versiones](https://github.com/kxxqva/grifo/releases) · **[☕ Donar](https://kxxshop.dpdns.org/donar/)**
 
 Control de ancho de banda por aplicación para Windows, gratis y de código
 abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
@@ -75,6 +76,9 @@ abierto. Rust nativo (egui, GPU, sin WebView): rápido, ligero, sin telemetría.
 - Driver de bajada: WinDivert 2.2.2 (LGPLv3), firmado, incluido.
 
 ## Donar / Donate
+Grifo es gratis. Si te sirve, invítame a un café ☕: **[kxxshop.dpdns.org/donar](https://kxxshop.dpdns.org/donar/)**
+(pago en USDT BEP20 dentro de la página, con QR y confirmación automática).
+
 USDT (BEP20 / BNB Smart Chain): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
 
 ## English
@@ -83,7 +87,7 @@ The interface is available in Spanish, English and Simplified Chinese
 (egui, GPU, no WebView), no telemetry, everything local. Upload limits via
 Windows QoS, blocking via Windows Firewall and real per-app download
 limits via the bundled signed WinDivert driver (LGPLv3, admin required;
-capture only while a download limit is active). Donations (USDT
+capture only while a download limit is active). Donations: [kxxshop.dpdns.org/donar](https://kxxshop.dpdns.org/donar/) (USDT
 BEP20): `0x471df10930FC4A3Cb2Dc5Fc18ca36464D5503073`
 
 ## 中文
