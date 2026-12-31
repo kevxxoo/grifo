@@ -1,9 +1,7 @@
 # Grifo
 
-<p>
-  <a href="https://github.com/kxxqva/grifo/releases/latest"><img src="assets/boton-descargar.svg" alt="Descargar Grifo para Windows" width="440"></a><br>
-  <a href="https://kxxshop.dpdns.org/donar/"><img src="assets/boton-donar.svg" alt="Donar" width="220"></a>
-</p>
+[![Descargar Grifo para Windows](https://img.shields.io/badge/%E2%AC%87_Descargar_Grifo_para_Windows-0ea5e9?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/kxxqva/grifo/releases/latest)
+[![Donar ☕](https://img.shields.io/badge/%E2%98%95_Donar-c83e2d?style=for-the-badge)](https://kxxshop.dpdns.org/donar/)
 
 **[⬇ Descargar Grifo para Windows](https://github.com/kxxqva/grifo/releases/latest)** · [Todas las versiones](https://github.com/kxxqva/grifo/releases) · **[☕ Donar](https://kxxshop.dpdns.org/donar/)**
 
